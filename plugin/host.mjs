@@ -88,7 +88,7 @@ class Project{
   // Whether anything here goes on without the panel.
   busy(){
     const db=this.db()
-    return !!db&&(this.using>0||this.board.settings.get('automatic')||!!db.get("SELECT 1 x FROM items WHERE request IS NOT NULL AND status IN ('waiting','held') LIMIT 1")||!!db.get("SELECT 1 x FROM runs WHERE ended_at IS NULL AND host=? AND origin IN ('auto','now') LIMIT 1",this.dispatcher.host))
+    return !!db&&(this.using>0||this.board.settings.get('automatic')||!!db.get("SELECT 1 x FROM items WHERE request IS NOT NULL AND status IN ('waiting','held') LIMIT 1")||!!db.get("SELECT 1 x FROM runs WHERE ended_at IS NULL AND host=? LIMIT 1",this.dispatcher.host))
   }
   // What is still going on may have a session to write down, so the board closes after it.
   close(){
@@ -184,7 +184,7 @@ export class Plugin{
     const id=/^structured-agent-session-([0-9a-f-]{36})/.exec(e.paneKey||'')?.[1]
     if(!id)return
     for(const p of this.projects.values()){
-      if(!p.db()?.get("SELECT 1 x FROM runs WHERE session=? AND host=? AND (ended_at IS NULL OR json_extract(detail,'$.tab') IS NULL) LIMIT 1",id,p.dispatcher.host))continue
+      if(!p.db()?.get("SELECT 1 x FROM runs WHERE session=? AND host=? AND (ended_at IS NULL OR origin IN ('auto','now') AND json_extract(detail,'$.tab') IS NULL) LIMIT 1",id,p.dispatcher.host))continue
       p.heard(id)
     }
   }

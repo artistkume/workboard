@@ -9,6 +9,7 @@ function questionCard(q,{inCard}={}){
     h('div.meta',{},icon(q.kind==='problem'?'alert':'question'),h('span.word',{},open?q.kind==='problem'?'문제 해결 필요':q.required?'답변을 기다리는 작업이 있음':'질문':q.status==='answered'?'답변함':'거둔 질문'),h('span',{},who(q.asked_by)),time(q.asked_at)),
     h('h3',{},q.title),!inCard&&q.item&&h('button.inline.of',{type:'button',onclick:()=>go({view:'card',item:q.item})},'#'+q.item+' '+q.item_title),
     q.body&&prose(q.body),q.files.map(f=>fileRow(f)),
+    open&&!inCard&&q.key?.startsWith('closed:')&&h('div.actions',{},releaseButton(q.item)),
     open&&q.cut?h('div.actions',{},small('내용이 길어 일부만 보입니다.'),h('span.push'),button('전체 내용을 보고 답변',()=>go({view:'asks',question:q.number}))):
     open?h('form.answer',{onsubmit:e=>{e.preventDefault();send()}},
       q.choices.length>0&&h('div.choices',{role:'radiogroup','aria-label':'선택지'},q.choices.map((c,i)=>h('label.choice'+(q.recommend===i+1?'.rec':''),{},h('input',{type:'radio',name:key,checked:d.choice===i+1,onchange:()=>set({choice:i+1})}),h('span',{},c,q.recommend===i+1&&h('span.recword',{},icon('star'),'추천'),q.recommend===i+1&&q.why&&small(q.why))))),

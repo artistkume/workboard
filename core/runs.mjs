@@ -12,13 +12,16 @@ export const runOf=(b,id)=>b.db.get('SELECT * FROM runs WHERE id=?',id)||refuse(
 // The one who took it, by the session of a chat or by name. An outside program may have given
 // another name for what runs it.
 export const holds=(own,a)=>!!own&&(a.kind==='ai'&&!!a.id&&own.session===a.id||own.executor===a.name||JSON.parse(own.detail).by===a.name)
+// Taken by a person, a chat they opened or an outside program. Only they go on with it, so nobody
+// else is started while they hold it.
+export const byHand=own=>!!own&&!['auto','now'].includes(own.origin)
 // Whether the caller holds this run. A worker may speak before its launch was confirmed, or after
 // the confirmation was lost. The run without a session is then its own, unless the board has
 // heard from this chat before the run began: such a chat was not opened for it.
 export function mine(b,own){
   const a=b.actor
   if(!own||holds(own,a))return !!own
-  if(a.kind!=='ai'||!a.id||own.session!==null||own.executor==='script'||!['auto','now'].includes(own.origin))return false
+  if(a.kind!=='ai'||!a.id||own.session!==null||own.executor==='script'||byHand(own))return false
   if(b.db.get('SELECT 1 x FROM events WHERE actor=? AND id<(SELECT min(id) FROM events WHERE run_id=?) LIMIT 1',a.name,own.id))return false
   b.db.update('runs',own.id,{session:a.id,...(own.status==='starting'?{status:'running'}:{})})
   b.event('run.attached',own.item_id,'',{session:a.id},undefined,own.id)

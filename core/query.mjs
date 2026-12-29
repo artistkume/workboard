@@ -50,7 +50,7 @@ export function progress(b,id){
   return {...n,finishable:n.done>0&&n.done+n.canceled===n.total}
 }
 const question=q=>({...q,choices:JSON.parse(q.choices),required:!!q.required,archived:!!q.archived})
-const qs=`SELECT q.id,q.number,q.kind,q.title,q.body,q.choices,q.recommend,q.why,q.required,q.priority,q.archived,q.status,q.choice,q.answer,q.asked_by,q.asked_at,q.answered_by,q.answered_at,i.number item,i.title item_title FROM questions q LEFT JOIN items i ON i.id=q.item_id`
+const qs=`SELECT q.id,q.number,q.kind,q.title,q.body,q.choices,q.recommend,q.why,q.required,q.priority,q.archived,q.status,q.choice,q.answer,q.key,q.asked_by,q.asked_at,q.answered_by,q.answered_at,i.number item,i.title item_title FROM questions q LEFT JOIN items i ON i.id=q.item_id`
 const as=`SELECT p.id,p.number,p.point,p.action,p.target,p.content,p.why,p.status,p.requested_by,p.requested_at,p.decided_by,p.decided_at,p.note,p.used_at,p.used_by,p.result,i.number item,i.title item_title FROM approvals p LEFT JOIN items i ON i.id=p.item_id`
 // Long words are shortened wherever many are listed. One asked for by its number comes whole, and
 // cut says that there is more, so that nobody decides on a part.

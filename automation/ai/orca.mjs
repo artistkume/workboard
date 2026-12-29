@@ -48,13 +48,14 @@ export function facts(session,file=record()){
   }catch{return {}}finally{sql?.close()}
 }
 // One session, asked for by its id. gone is only said when Orca knows no such session or shows it
-// nowhere. Anything unclear is unknown and changes nothing.
-export async function look(session){
+// nowhere. Anything unclear is unknown and changes nothing. A chat of the person is not one the
+// board opened (own), and nothing more is read of it.
+export async function look(session,{own=true}={}){
   const r=await ask('agent.show',{id:session},'agent','show',session)
   if(!r?.ok)return {state:r?.error?.code==='agent_unknown'?'gone':'unknown'}
   const place=r.result?.places?.[0]
   if(!place)return {state:'gone'}
-  return {state:place.state,at:place.updatedAt,...(place.state==='done'?facts(session):{})}
+  return {state:place.state,at:place.updatedAt,...(own&&place.state==='done'?facts(session):{})}
 }
 const refused=['invalid_argument','permission_denied','not_found','runtime_access_denied']
 async function target(folder){

@@ -4,7 +4,7 @@ import {linkKinds,modes,statuses,statusNames} from './schema.mjs'
 import {requirement,roleKey} from './settings.mjs'
 import {blockers,closed,conditions,dropped,groupMoved,modeOf,needed,once,openTasks} from './rules.mjs'
 import {addTags,attach} from './files.mjs'
-import {holds,mine,ownerOf} from './runs.mjs'
+import {byHand,holds,mine,ownerOf} from './runs.mjs'
 import {addRecord} from './records.mjs'
 
 const clean=(v,max,name,{line=false,empty=true}={})=>{
@@ -230,7 +230,7 @@ export function resume(b,{item}){
   // the module that opened it, as soon as a place is free.
   if(own)needed(b,r,'start')
   const self=holds(own,b.actor)
-  if(own&&!self&&own.origin!=='manual'&&own.origin!=='external'){
+  if(own&&!self&&!byHand(own)){
     b.db.update('items',r.id,{resume_on:'ready',resume_at:null,updated_at:b.now})
     b.event('resume.asked',r.id,'')
     return {status:'queued',number:r.number,message:'빈자리가 나면 기존 담당이 이어서 합니다.'}
@@ -317,6 +317,7 @@ export function runNow(b,{item,full,cancel:stop}){
   if(b.actor.kind!=='user')refuse('not_allowed','지금 실행은 사용자가 요청합니다.')
   if(!['waiting','held'].includes(r.status))refuse('wrong_status','대기나 보류 중인 작업만 실행할 수 있습니다.',{status:r.status})
   if(['external','board'].includes(modeOf(b,r)))refuse('other_mode','다른 프로그램이 실행하는 작업입니다. 실행 방식을 먼저 바꾸세요.',{field:'mode'})
+  if(byHand(ownerOf(b,r.id)))refuse('owned','이미 맡은 담당이 있어 새로 실행할 수 없습니다. 맡은 담당이 이어서 하려면 재개하고, 이어갈 수 없으면 작업을 열어 담당을 해제한 뒤 다시 실행하세요.')
   if(!r.role)refuse('no_role','실행할 역할을 먼저 정하세요.',{field:'role'})
   if(full!==undefined&&!['next','extra'].includes(full))refuse('bad_value','full은 next 또는 extra입니다.')
   needed(b,r,'start')

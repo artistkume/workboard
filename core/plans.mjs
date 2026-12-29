@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {BoardError,refuse} from './error.mjs'
 import {add,clean,fields,find,moment,templateData} from './items.mjs'
 import {withdraw} from './asking.mjs'
-import {ownerOf} from './runs.mjs'
+import {byHand,ownerOf} from './runs.mjs'
 import {closed,dropped,modeOf,once} from './rules.mjs'
 
 // The default values a template or a schedule keeps, held to what a task accepts.
@@ -108,9 +108,9 @@ function beginTask(b,s,due,after){
     const r=b.db.get('SELECT * FROM items WHERE id=?',s.item_id)
     number=r.number
     // One whose worker may or may not have run is for the person to look at, not for the clock.
-    const own=ownerOf(b,r.id),unsure=own&&!own.session&&['auto','now'].includes(own.origin)
-    if(closed(r)||r.status==='active'||unsure){
-      b.db.run("UPDATE occurrences SET status='skipped',item_id=?,note=? WHERE schedule_id=? AND due_at=?",r.id,closed(r)?'이미 끝난 작업':unsure?'앞선 실행의 결과를 확인하지 못함':'이미 진행 중',s.id,due)
+    const own=ownerOf(b,r.id),taken=byHand(own),unsure=own&&!own.session&&!taken
+    if(closed(r)||r.status==='active'||taken||unsure){
+      b.db.run("UPDATE occurrences SET status='skipped',item_id=?,note=? WHERE schedule_id=? AND due_at=?",r.id,closed(r)?'이미 끝난 작업':unsure?'앞선 실행의 결과를 확인하지 못함':r.status==='active'?'이미 진행 중':'이미 맡은 담당이 있음',s.id,due)
       b.event('schedule.skipped',r.id,s.name,{schedule:s.id,due_at:due})
       return
     }

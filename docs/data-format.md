@@ -149,7 +149,7 @@ DB 자체의 정보. 한 줄에 값 하나다.
 | `role` | 맡은 역할 |
 | `slot` | 쓰고 있는 실행 자리 번호. 기다리거나 끝나면 비어 있다 |
 | `folder` | 작업 폴더 |
-| `host` | 실행한 PC 이름 |
+| `host` | 실행한 PC 이름. 직접 연 세션은 Orca에서 확인된 뒤에 적힌다 |
 | `origin` | 시작한 방법. `auto` 자동 배정, `now` 지금 실행, `manual` 직접, `external` 외부 자동화 |
 | `reason` | 이 담당이나 모델을 고른 까닭 |
 | `outcome` | 끝난 결과. `done` 완료, `canceled` 취소, `handed_over` 인계, `lost` 소식이 끊김, `failed` 실패, `returned` 반납 |

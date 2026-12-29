@@ -45,8 +45,8 @@ pages.card={
 }
 const sessionButton=(x,q)=>q.session&&button('담당 세션 열기',()=>act('session.open',{item:x.number},{id:'session',done:r=>r?.message||'담당 세션을 열었습니다.'}),{ico:'open',busy:busy('session')})
 const model=q=>[q.model?.split('/').at(-1)||who(q.executor),q.effort].filter(Boolean).join(' ')
-const holder=(x,q)=>h('div.holder',{},h('span',{},h('b',{},'담당 '),model(q),q.status==='waiting'?' (자리를 비우고 기다림)':''),sessionButton(x,q),q.reason&&small(q.reason),
-  sure('release:'+x.number,'담당 해제','담당이 이어갈 수 없을 때만 풉니다. 기록은 남고 작업은 보류됩니다.',()=>act('assign.release',{item:x.number},{id:'release',done:'담당을 풀고 보류했습니다.'})))
+const holder=(x,q)=>h('div.holder',{},h('span',{},h('b',{},'담당 '),model(q),q.status==='waiting'?' (자리를 비우고 기다림)':''),sessionButton(x,q),q.reason&&small(q.reason),releaseButton(x.number))
+const releaseButton=n=>sure('release:'+n,'담당 해제','담당이 이어갈 수 없을 때만 풉니다. 기록은 남고 작업은 보류됩니다.',()=>act('assign.release',{item:n},{id:'release',done:'담당을 풀고 보류했습니다. 재개하면 새 담당이 맡을 수 있습니다.'}))
 const outcomes={done:'완료',failed:'실패',lost:'세션이 사라짐',canceled:'취소',stopped:'중단',handed_over:'인계',returned:'담당 해제'}
 const runRow=(x,q)=>h('div.record',{},h('div.meta',{},h('b',{},model(q)),q.role&&role(q.role),h('span',{},{auto:'자동 배정',now:'지금 실행',manual:'직접',external:'외부'}[q.origin]||q.origin),q.ended_at&&h('span',{},outcomes[q.outcome]||q.outcome||'끝남')),
   small(when(q.started_at)+(q.ended_at?' ~ '+when(q.ended_at)+', '+span(q.ended_at-q.started_at):' 부터')),q.reason&&small(q.reason),q.folder&&small(q.folder),!q.ended_at&&sessionButton(x,q))

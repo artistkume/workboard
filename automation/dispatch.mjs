@@ -35,7 +35,7 @@ export function limitsOf(settings,role,{fast=false}={}){
 // One dispatcher serves one project. It acts when it is told that something changed and is
 // otherwise still: it keeps no list of its own and works everything out from the database.
 export class Dispatcher{
-  #running;#again=false;#failed=new Map();#read=0;#errors=0;#named=new Set();#all=false;#looked=0;wakeAt=null;starved=false;stopped=false
+  #running;#again=false;#failed=new Map();#read=0;#errors=0;#named=new Set();#all=false;#looked=0;#met=new Set();wakeAt=null;starved=false;stopped=false
   constructor(board,{orca,usage,script,isDirty=dirty,now=Date.now,log=()=>{},host=HOST}){Object.assign(this,{board,orca,usage,script,isDirty,now,log,host})}
   get(key){return this.board.settings.get(key)}
   tx(fn){return this.board.tx(me,fn)}
@@ -81,8 +81,11 @@ export class Dispatcher{
     if(this.watched().length)this.#wake(this.#looked+every)
   }
   #wake(at){if(at&&at>0)this.wakeAt=Math.min(this.wakeAt??Infinity,Math.max(at,this.now()+1000))}
-  // Sessions the board opened and that still hold a task. Nobody else is ever looked at.
-  watched(){return this.board.open()?.all("SELECT * FROM runs WHERE ended_at IS NULL AND host=? AND origin IN ('auto','now') AND status IN ('starting','running')",this.host)||[]}
+  // Sessions that hold a task and work on this PC: those the board opened, and chats of the person
+  // that Orca has shown here once. Nobody else is ever looked at.
+  watched(){return this.board.open()?.all("SELECT * FROM runs WHERE ended_at IS NULL AND host=? AND status IN ('starting','running')",this.host)||[]}
+  // Taken by a chat, and not known yet whether it is one of this Orca. A terminal or another PC never is.
+  #newChats(){return this.board.open().all("SELECT * FROM runs WHERE ended_at IS NULL AND host IS NULL AND origin='manual' AND status='running' AND session IS NOT NULL")}
 
   async #schedules(){
     if(!this.board.read(me,b=>b.db.get('SELECT 1 x FROM schedules WHERE enabled=1 AND next_at<=? LIMIT 1',b.now)))return
@@ -102,7 +105,7 @@ export class Dispatcher{
     const now=this.now(),days=this.get('longHold')
     for(const q of this.board.open().all("SELECT q.key,i.status,i.due_at,i.updated_at FROM questions q JOIN items i ON i.id=q.item_id WHERE q.status='open' AND q.kind='problem' AND q.key IS NOT NULL")){
       const kind=q.key.split(':')[0]
-      const still=kind==='due'?!closed(q)&&q.due_at&&q.due_at<=now:kind==='long'?days&&['waiting','held'].includes(q.status)&&q.updated_at<=now-days*1440*MIN:['launch','script','stopped'].includes(kind)?q.status==='held':true
+      const still=kind==='due'?!closed(q)&&q.due_at&&q.due_at<=now:kind==='closed'?['active','held'].includes(q.status):kind==='long'?days&&['waiting','held'].includes(q.status)&&q.updated_at<=now-days*1440*MIN:['launch','script','stopped'].includes(kind)?q.status==='held':true
       if(!still)this.withdraw(q.key)
     }
   }
@@ -344,7 +347,7 @@ export class Dispatcher{
   // again when it is looked at next.
   async #unheard(run){if((await this.orca.look(run.session).catch(()=>({}))).state==='gone')this.#lost(run)}
   async #tell(){
-    for(const run of this.watched())if(run.session&&run.executor==='orca'){
+    for(const run of this.watched())if(run.session&&run.executor==='orca'&&!Runs.byHand(run)){
       const detail=JSON.parse(run.detail),r=this.board.open().get('SELECT * FROM items WHERE id=?',run.item_id)
       const {upTo,lines}=this.board.read(me,b=>news(b,run))
       // The screen may be taken back by the person, the hour or a setting. All of them count.
@@ -357,9 +360,11 @@ export class Dispatcher{
   }
   // ---- looking after them
   async #look(sessions){
-    for(const run of this.watched()){
+    for(const run of [...this.watched(),...this.#newChats()]){
       if(this.stopped)return
-      if(sessions&&!sessions.has(run.session))continue
+      const met=run.host||this.#met.has(run.id)
+      if(sessions&&met&&!sessions.has(run.session))continue
+      if(Runs.byHand(run)){this.#met.add(run.id);await this.#chat(run);continue}
       const detail=JSON.parse(run.detail)
       if(detail.pid)this.#script(run,detail)
       // The plugin stopped between taking the task and hearing back.
@@ -371,6 +376,21 @@ export class Dispatcher{
         else if(s.state==='done'&&!(s.at<detail.said&&this.now()-detail.said<MIN))await this.#stopped(run,s)
       }
     }
+  }
+  // The person's own chat is never spoken to, replaced or closed. It may be opened again and go on.
+  async #chat(run){
+    const {state}=await this.orca.look(run.session,{own:false}).catch(()=>({state:'unknown'})),key='closed:'+run.item_id
+    if(state==='unknown'||!run.host&&state==='gone')return
+    const gone=state==='gone'
+    if(run.host&&gone===!!JSON.parse(run.detail).gone)return
+    this.tx(b=>{
+      if(Runs.runOf(b,run.id).ended_at)return
+      b.db.update('runs',run.id,{host:this.host})
+      Runs.note(b,run.id,{gone})
+      const r=find(b,run.item_id)
+      if(gone)b.ask({kind:'problem',item:r.id,title:'#'+r.number+' 담당 세션이 닫혔습니다.',body:'직접 연 세션이 작업을 맡은 채 닫혔습니다. 이어서 하려면 그 세션을 다시 열고, 다른 담당에게 맡기려면 담당을 해제하세요.',key})
+      else operations.withdraw.run(b,{key})
+    })
   }
   #script(run,{pid,timeout}){
     // It stops itself when its time is over, so a later process of that number is another one.
