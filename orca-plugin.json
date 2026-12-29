@@ -1,0 +1,65 @@
+{
+  "manifestVersion": 2,
+  "id": "rkard-workboard",
+  "name": "Rkard-workboard",
+  "version": "4.0.2",
+  "description": "작업과 과제, 질문과 승인, 자동화의 진행을 프로젝트가 소유한 기록으로 관리합니다.",
+  "engines": {
+    "orca": ">=1.4.321"
+  },
+  "execution": "trusted-worker",
+  "main": "plugin/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "board",
+        "title": "작업판",
+        "icon": "layers",
+        "entry": "plugin/panel.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "showQuestions",
+        "title": "Rkard-workboard 질문 열기"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "questions",
+        "icon": "bell",
+        "command": "showQuestions",
+        "tooltip": "작업판 질문 열기"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ]
+  }
+}
