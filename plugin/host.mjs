@@ -5,6 +5,7 @@ import {BoardError,actorOf,call,openBoard,person} from '../api.mjs'
 import {changeJson,home,readJson,samePath} from '../core/place.mjs'
 import {pathOf} from '../core/files.mjs'
 import {Dispatcher} from '../automation/dispatch.mjs'
+import {lastRound} from '../core/plans.mjs'
 import {startScript} from '../automation/script.mjs'
 import * as orcaTools from '../automation/ai/orca.mjs'
 import {usageReader} from '../automation/ai/usage.mjs'
@@ -18,7 +19,7 @@ const LONGEST=2**31-1
 class Project{
   constructor(board,plugin){
     this.board=board;this.plugin=plugin;this.scope=board.place.root;this.slow=0;this.using=0;this.ended=new Set()
-    this.revision=this.db()?.revision()||0
+    this.revision=this.db()?.revision()||0;this.round=this.rounds()
     this.dispatcher=new Dispatcher(board,{orca:plugin.tools,usage:plugin.usage,script:startScript,log:plugin.log})
     this.dispatcher.jobs={backup:b=>call(b,'backup.create',{kind:'regular'},auto),verify:b=>call(b,'backup.verify',{full:true},auto)}
     this.listen()
@@ -30,6 +31,7 @@ class Project{
       this.fault=err.message
     }
   }
+  rounds(){return this.db()&&this.board.read(auto,lastRound)}
   // A project without records has no folder to watch. Its root tells when one is made.
   listen(){
     this.watcher?.stop()
@@ -44,7 +46,11 @@ class Project{
     if(!this.db())return
     try{
       const news=this.board.call('changes',{after:this.revision})
-      if(news.revision===this.revision&&!news.all)return
+      const round=this.rounds(),ran=round!==this.round
+      this.round=round
+      // A scheduled command writes no history when nothing about it changed. Only the pages want to know.
+      if(news.revision===this.revision&&!news.all){if(ran)this.plugin.post('changed',{scope:this.scope,...news,kinds:['schedule.round']});return}
+      if(ran)news.kinds?.push('schedule.round')
       const from=this.revision
       this.revision=news.revision
       this.plugin.post('changed',{scope:this.scope,...news})

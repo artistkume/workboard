@@ -32,7 +32,7 @@ const unanswered=(b,r)=>b.db.all("SELECT number FROM questions WHERE status='ope
 const undecided=(b,r)=>b.db.all("SELECT a.number FROM approvals a JOIN runs u ON u.item_id=a.item_id AND u.ended_at IS NULL AND a.requested_by='ai:'||u.session WHERE a.item_id=? AND a.point='action' AND a.status IN ('pending','held') ORDER BY a.number",r.id).map(a=>({kind:'approval',approval:a.number,text:'승인 '+a.number}))
 // What the worker of this task waits for from the person. One that waits has not stopped for no reason.
 export const awaited=(b,r)=>[...unanswered(b,r),...undecided(b,r)]
-export function blockers(b,r,{auto=false}={}){
+export function blockers(b,r){
   const list=[]
   if(closed(r))return [{kind:'closed',text:'끝난 작업'}]
   for(const p of b.db.all(`SELECT DISTINCT i.number,i.status,i.title FROM links l JOIN items i ON i.id=l.to_id WHERE l.kind='needs' AND l.from_id IN (?,?) AND i.status<>'done' ORDER BY i.number`,r.id,r.group_id||r.id))
@@ -51,8 +51,17 @@ export function blockers(b,r,{auto=false}={}){
     else if(r.resume_on==='event')list.push({kind:'held',text:r.hold_reason||'외부 조건'})
     else if(r.resume_on==='time'&&r.resume_at>b.now)list.push({kind:'held',at:r.resume_at,text:'재개 시각까지'})
   }
-  if(auto&&!r.role)list.push({kind:'role',text:'역할을 정하지 않음'})
   return list
+}
+// Why nobody is given this task by itself, from how it is set. Not a reason to hold it: a person may
+// still take it. One that was asked for, or that a worker of the board holds, needs no automatic mode.
+const byOthers={manual:'직접 실행하는 작업',external:'외부 자동화가 실행하는 작업',board:'현황 표시만 하는 작업'}
+export function unassigned(b,r,{own=false,executors=b.settings.get('executors')}={}){
+  const mode=own||r.request?'auto':modeOf(b,r)
+  if(mode!=='auto')return {kind:'mode',text:byOthers[mode]}
+  if(!r.role)return {kind:'role',text:'맡을 역할을 정해야 함'}
+  if(!executors[r.role])return {kind:'executor',text:r.role+' 역할의 실행 방법을 정해야 함'}
+  return null
 }
 // Groups at work. One that only waits for the person to look or to approve is not counted.
 export function busyGroups(b){

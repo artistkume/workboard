@@ -7,14 +7,17 @@ import {actorOf,openBoard} from '../core/board.mjs'
 import {BoardError} from '../core/error.mjs'
 import {find,lateResult} from '../core/items.mjs'
 import {show} from '../core/query.mjs'
+import {jobDone} from '../core/plans.mjs'
 import {runOf} from '../core/runs.mjs'
 
 // Runs the command set on this PC for a role that needs no AI. A small process of its own waits
 // for it and writes the result, so the result arrives even if Orca closes in the meantime.
-export async function startScript({board,item,run,executor,folder=board.place.root}){
+// A round of a schedule has no task, and each writes over the log of the one before.
+export async function startScript({board,item,run,schedule,executor,folder=board.place.root}){
   const logs=path.join(board.place.data,'logs')
   fs.mkdirSync(logs,{recursive:true})
-  const log=path.join(logs,run+'.log'),timeout=executor.timeout||60,order={root:board.place.root,folder,item:item.id,run,command:executor.command,timeout}
+  const log=path.join(logs,(run||'schedule-'+schedule.schedule)+'.log'),timeout=executor.timeout||60,order={root:board.place.root,folder,...(schedule?{schedule:{schedule:schedule.schedule,due_at:schedule.due_at,name:schedule.name}}:{item:item.id,run}),command:executor.command,timeout}
+  if(schedule)fs.writeFileSync(log,'')
   return new Promise(done=>{
     const p=spawn(process.execPath,[import.meta.filename],{cwd:board.place.root,detached:true,windowsHide:true,stdio:['pipe','ignore','ignore'],env:{...process.env,ELECTRON_RUN_AS_NODE:'1',WORKBOARD_LOG:log}})
     p.once('error',err=>done({reason:err.message}))
@@ -42,6 +45,33 @@ async function patient(fn){
     await new Promise(r=>setTimeout(r,3000))
   }
 }
+// Runs the command to its end. Its last line may be JSON with a summary.
+async function execute({folder,root,command,timeout},given,more,log){
+  const out=fs.openSync(log,'a')
+  const {ELECTRON_RUN_AS_NODE,WORKBOARD_LOG,...env}=process.env
+  const code=await new Promise(done=>{
+    const [file,...args]=command
+    const failed=err=>{fs.writeSync(out,err.message);done('error')}
+    let p
+    try{p=spawn(file==='node'?process.execPath:file,args,{cwd:folder,detached:process.platform!=='win32',windowsHide:true,stdio:['pipe',out,out],env:{...env,...(file==='node'&&ELECTRON_RUN_AS_NODE?{ELECTRON_RUN_AS_NODE}:{}),WORKBOARD_ROOT:root,...more}})}catch(err){return failed(err)}
+    const timer=setTimeout(()=>{stopAll(p);done('timeout')},timeout*60000)
+    p.once('error',err=>{clearTimeout(timer);failed(err)})
+    p.once('close',c=>{clearTimeout(timer);done(c)})
+    p.stdin.on('error',()=>{});p.stdin.end(JSON.stringify(given))
+  })
+  fs.closeSync(out)
+  const text=tail(log)
+  let told
+  try{told=JSON.parse(text.split(/\r?\n/).at(-1)||'')}catch{}
+  return {code,text,told,said:(told?.summary?String(told.summary):text).slice(-15000),
+    problem:{timeout:'정한 시간 '+timeout+'분 안에 끝나지 않아 멈췄습니다. 실제 처리 여부를 확인하세요.',error:'명령을 시작하지 못했습니다. PC 설정 executors의 command를 확인하세요.'}[code]||'자동화가 종료 코드 '+code+'로 끝났습니다.'}
+}
+// A round of a schedule: exit 0 went well, 75 had nothing to do yet, anything else failed.
+export async function workRound(order,log){
+  const {code,text,said,problem}=await execute(order,order.schedule,{WORKBOARD_SCHEDULE:order.schedule.schedule},log)
+  const board=openBoard(order.root),ok=code===0,later=code===75
+  try{await patient(()=>board.tx(actorOf('automation'),b=>jobDone(b,{...order.schedule,ok,later,note:ok||later?said:problem+(text?'\n'+text.slice(-3000):'')+'\n실행 기록: '+log})))}finally{board.close()}
+}
 // exit 0 is done, and the last line may be JSON {"summary","files"}. exit 75 is "later": the task
 // waits. Anything else goes to whoever takes the unsolved problems of the task.
 export async function work(order,log){
@@ -49,24 +79,7 @@ export async function work(order,log){
   // Files it names are looked for in the folder it worked in.
   Object.assign(board.place,{from:at.from,checkout:at.root===board.place.root?at.checkout:null})
   const item=board.read(actor,b=>show(b,{item:order.item,history:0}))
-  const out=fs.openSync(log,'a')
-  const {ELECTRON_RUN_AS_NODE,WORKBOARD_LOG,...env}=process.env
-  const code=await new Promise(done=>{
-    const [file,...args]=order.command
-    const failed=err=>{fs.writeSync(out,err.message);done('error')}
-    let p
-    try{p=spawn(file==='node'?process.execPath:file,args,{cwd:order.folder,detached:process.platform!=='win32',windowsHide:true,stdio:['pipe',out,out],env:{...env,...(file==='node'&&ELECTRON_RUN_AS_NODE?{ELECTRON_RUN_AS_NODE}:{}),WORKBOARD_ROOT:order.root,WORKBOARD_ITEM:String(item.number),WORKBOARD_RUN:order.run}})}catch(err){return failed(err)}
-    const timer=setTimeout(()=>{stopAll(p);done('timeout')},order.timeout*60000)
-    p.once('error',err=>{clearTimeout(timer);failed(err)})
-    p.once('close',c=>{clearTimeout(timer);done(c)})
-    p.stdin.on('error',()=>{});p.stdin.end(JSON.stringify(item))
-  })
-  fs.closeSync(out)
-  const text=tail(log),last=text.split(/\r?\n/).at(-1)||''
-  let told
-  try{told=JSON.parse(last)}catch{}
-  const said=(told?.summary?String(told.summary):text).slice(-15000),files=[{location:log,title:'실행 기록',kind:'log'}]
-  const problem={timeout:'정한 시간 '+order.timeout+'분 안에 끝나지 않아 멈췄습니다. 실제 처리 여부를 확인하세요.',error:'명령을 시작하지 못했습니다. PC 설정 executors의 command를 확인하세요.'}[code]||'자동화가 종료 코드 '+code+'로 끝났습니다.'
+  const {code,text,told,said,problem}=await execute(order,item,{WORKBOARD_ITEM:String(item.number),WORKBOARD_RUN:order.run},log),files=[{location:log,title:'실행 기록',kind:'log'}]
   const fail=(why,more=text)=>{
     board.call('attach',{item:order.item,...files[0],purpose:'result'},actor)
     board.call('escalate',{item:order.item,problem:why+(more?'\n'+more.slice(-3000):'')},actor)
@@ -105,5 +118,5 @@ export async function work(order,log){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href&&process.env.WORKBOARD_LOG){
   try{os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL)}catch{}
   const log=process.env.WORKBOARD_LOG
-  try{await work(JSON.parse(fs.readFileSync(0,'utf8')),log)}catch(err){fs.appendFileSync(log,'\n'+err.stack);process.exitCode=1}
+  try{const order=JSON.parse(fs.readFileSync(0,'utf8'));await (order.schedule?workRound:work)(order,log)}catch(err){fs.appendFileSync(log,'\n'+err.stack);process.exitCode=1}
 }

@@ -229,14 +229,14 @@ export function resume(b,{item}){
   // The person or the chat that holds it goes straight on. A chat the board opened is woken by
   // the module that opened it, as soon as a place is free.
   if(own)needed(b,r,'start')
-  const self=holds(own,b.actor)
-  if(own&&!self&&!byHand(own)){
+  const woken=own&&!holds(own,b.actor)&&!byHand(own)
+  if(woken){
     b.db.update('items',r.id,{resume_on:'ready',resume_at:null,updated_at:b.now})
     b.event('resume.asked',r.id,'')
-    return {status:'queued',number:r.number,message:'빈자리가 나면 기존 담당이 이어서 합니다.'}
   }
-  const stop=own?blockers(b,r).filter(x=>x.kind!=='held'):[]
+  const stop=own?blockers(b,woken?find(b,r.id):r).filter(x=>x.kind!=='held'):[]
   if(stop.length)return {status:'waiting',number:r.number,blockers:stop}
+  if(woken)return {status:'queued',number:r.number,message:'빈자리가 나면 기존 담당이 이어서 합니다.'}
   move(b,r,own?'active':'waiting','재개')
   if(own){
     b.db.update('runs',own.id,{status:'running'})
@@ -315,7 +315,7 @@ export function runNow(b,{item,full,cancel:stop}){
     return {status:'canceled',number:r.number}
   }
   if(b.actor.kind!=='user')refuse('not_allowed','지금 실행은 사용자가 요청합니다.')
-  if(!['waiting','held'].includes(r.status))refuse('wrong_status','대기나 보류 중인 작업만 실행할 수 있습니다.',{status:r.status})
+  if(!['waiting','held'].includes(r.status))refuse('wrong_status','시작 전이거나 보류한 작업만 실행할 수 있습니다.',{status:r.status})
   if(['external','board'].includes(modeOf(b,r)))refuse('other_mode','다른 프로그램이 실행하는 작업입니다. 실행 방식을 먼저 바꾸세요.',{field:'mode'})
   if(byHand(ownerOf(b,r.id)))refuse('owned','이미 맡은 담당이 있어 새로 실행할 수 없습니다. 맡은 담당이 이어서 하려면 재개하고, 이어갈 수 없으면 작업을 열어 담당을 해제한 뒤 다시 실행하세요.')
   if(!r.role)refuse('no_role','실행할 역할을 먼저 정하세요.',{field:'role'})

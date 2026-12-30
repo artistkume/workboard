@@ -3,7 +3,7 @@
 // checks are the board's own. Only the shape of the field is chosen here.
 const areaNames={work:'작업과 자동화',approval:'승인',auto:'실행 환경',ai:'AI 모델',screen:'화면',notice:'알림',data:'백업과 진단'}
 const fromNames={default:'기본값',project:'이 프로젝트',pc:'이 PC 전체','pc-project':'이 PC의 이 프로젝트',personal:'내 공통 설정','personal-project':'내 설정, 이 프로젝트'}
-const sectionNames={attention:'확인할 일',active:'진행 중',next:'다음 작업',held:'보류',groups:'과제',schedules:'예약',done:'최근 완료'}
+const sectionNames={attention:'확인할 일',active:'진행 중',next:'다음 작업',shown:'표시 전용',held:'보류',groups:'과제',schedules:'예약',done:'최근 완료'}
 const noticeNames={group:'과제 완료',schedule:'예약 결과',requested:'직접 실행한 작업의 완료',system:'Orca 바탕화면 알림으로도 받기'}
 const policyNames={fixed:'고정',priority:'순서대로',balance:'여유가 많은 것'}
 const screenNames={never:'쓰지 않음','allowed-only':'자리 비움으로 표시한 동안만',hours:'정한 시간에만',always:'언제나'}
@@ -52,8 +52,13 @@ function executorField(v,set){
       x?.use==='script'&&[line('명령',listing(name+' 명령',x.command,c=>put({command:c}),{placeholder:'프로그램과 인자를 한 줄에 하나씩'})),line('제한 시간',h('div.pair',{},number(name+' 제한 시간',x.timeout,n=>put({timeout:n}),{min:1}),'분'))],
       x&&[line('작업 폴더',pick(name+' 작업 폴더',{'':'프로젝트 폴더',base:'프로젝트 폴더',new:'작업마다 새로 만들기',fixed:'정한 폴더 재사용'},x.folder,f=>put({folder:f||null}))),
         x.folder==='fixed'&&line('폴더 목록',listing(name+' 폴더 목록',x.folders,f=>put({folders:f}),{placeholder:'한 줄에 하나. 전체 경로'})),
-        line('최대 동시 실행',h('div.pair',{},number(name+' 최대 동시 실행',x.max,n=>put({max:n}),{min:0,max:32}),small('비우면 작업 속도의 수')))])
+        line('최대 동시 실행',h('div.pair',{},number(name+' 최대 동시 실행',x.max,n=>put({max:n}),{min:0,max:32}),small('비우면 작업 속도의 수')),limitNote(name))])
   }))
+}
+// What the saved values come to. A number that is still being written changes nothing yet.
+function limitNote(name){
+  const st=P.data?.status,s=st?.roles.find(y=>y.role===name)
+  return s?.ready?h('div',{},small('저장된 설정: '+limitText(st,s))):null
 }
 function quotaField(v,set){
   const key='quota:new',names=Object.keys(v)
@@ -78,12 +83,12 @@ function settingRow(r){
       d&&button('바꾸지 않음',()=>{forget(key);draw()}),d&&button('저장',()=>save(e.clean?e.clean(d.v):d.v),{kind:'primary',busy:busy(id)})))
 }
 // The help of the board also tells programs the raw form, which a person does not type here.
-const helps={roles:'작업을 맡는 역할입니다. 실행 방법은 실행 환경에서 정합니다.',mode:'작업에 따로 정하지 않았을 때 씁니다.',approvals:'모든 작업에 필요한 승인입니다. 과제나 작업에서는 더할 수만 있습니다.',kinds:'분류와 검색에만 씁니다.',categories:'분류와 검색에만 씁니다.',instructions:'담당에게 경로만 알려 줍니다. 한 줄에 하나씩 적습니다.',maxGroups:'보류했거나 내 확인만 남은 과제는 세지 않습니다.',limitHere:'이 프로젝트가 동시에 실행할 수입니다.',longHold:'오래 멈춘 작업을 알립니다.',escalate:'작업마다 따로 정할 수 있습니다.',executors:'역할마다 누가 어디서 실행하는지 정합니다.',speeds:'작업 속도마다 역할별로 동시에 실행할 수입니다.',awaySpeed:'자리 비움을 켜면 새 배정에 이 속도를 씁니다.',whenFull:'지금 실행을 요청할 때 처음 고르는 값입니다.',policy:'역할에 따로 정하지 않았을 때 씁니다.',quotas:'한도 그룹마다 배정에 쓸 양을 정합니다.',screen:'담당이 마우스와 화면을 써도 되는 때입니다. 프로젝트에서는 더 좁힐 수만 있습니다.',screenHours:'화면 사용을 정한 시간으로 골랐을 때 씁니다.',backupFolder:'비우면 사용자 폴더의 작업판 폴더에 둡니다.',sections:'끈 영역은 현황판에서 숨깁니다.',notify:'질문, 승인과 문제는 항상 알립니다.',watch:'완료되면 알림을 받을 작업입니다.',views:'작업 목록의 조건에 이름을 붙인 것입니다.',backup:'종류마다 남길 최근 개수입니다. 직접 만든 백업은 지우지 않습니다.'}
+const helps={roles:'작업을 맡는 역할입니다. 실행 방법은 실행 환경에서 정합니다.',automatic:'이 PC에서 자동 배정과 예약 실행을 켭니다. 실행 방식이 자동 배정이고 역할과 역할별 실행 방법을 정한 작업만 저절로 맡깁니다. 지금 실행은 작업 하나를 직접 골라 맡기는 것입니다.',mode:'실행 방식을 따로 정하지 않은 작업에 씁니다. 이미 있는 작업에도 적용되고, 작업에 따로 정한 값이 우선합니다. 자동 배정은 실행 환경에서 이 PC의 자동 배정도 켜야 시작합니다.',approvals:'모든 작업에 필요한 승인입니다. 과제나 작업에서는 더할 수만 있습니다.',kinds:'분류와 검색에만 씁니다.',categories:'분류와 검색에만 씁니다.',instructions:'담당에게 경로만 알려 줍니다. 한 줄에 하나씩 적습니다.',maxGroups:'보류했거나 내 확인만 남은 과제는 세지 않습니다.',limitHere:'이 프로젝트가 동시에 실행할 수입니다.',longHold:'오래 멈춘 작업을 알립니다.',escalate:'작업마다 따로 정할 수 있습니다.',executors:'역할마다 누가 어디서 실행하는지 정합니다.',speeds:'작업 속도마다 역할별로 동시에 실행할 수입니다.',awaySpeed:'자리 비움을 켜면 새 배정에 이 속도를 씁니다.',whenFull:'지금 실행을 요청할 때 처음 고르는 값입니다.',policy:'역할에 따로 정하지 않았을 때 씁니다.',quotas:'한도 그룹마다 배정에 쓸 양을 정합니다.',screen:'담당이 마우스와 화면을 써도 되는 때입니다. 프로젝트에서는 더 좁힐 수만 있습니다.',screenHours:'화면 사용을 정한 시간으로 골랐을 때 씁니다.',backupFolder:'비우면 사용자 폴더의 작업판 폴더에 둡니다.',sections:'끈 영역은 현황판에서 숨깁니다. 표시 전용을 켜면 실행 방식이 ‘현황 표시만’이고 시작 전인 작업이 다음 작업에서 빠지고 그곳에 나옵니다.',notify:'질문, 승인과 문제는 항상 알립니다.',watch:'완료되면 알림을 받을 작업입니다.',views:'작업 목록의 조건에 이름을 붙인 것입니다.',backup:'종류마다 남길 최근 개수입니다. 직접 만든 백업은 지우지 않습니다.'}
 const plainHelp=r=>helps[r.key]||r.help
 
 pages.settings={
   title:()=>'설정',
-  async load(r,p){const [presets,templates]=await Promise.all([call('presets',{},p),call('templates',{},p),loadSettings(p)]);return {presets,templates}},
+  async load(r,p){const [presets,templates,status]=await Promise.all([call('presets',{},p),call('templates',{},p),call('assign.status',{},p).catch(err=>{if(err===STALE)throw err;return null}),loadSettings(p)]);return {presets,templates,status}},
   touches:c=>c.kinds.some(k=>k==='setting'||k.startsWith('template')),
   draw(d,r){
     const all=Object.values(P.settings),f=P.ui.sets||{},quiet=!uses().automatic&&!uses().ai,changed=all.filter(x=>x.from!=='default')

@@ -60,10 +60,14 @@ function write(key,v,start='',p=P){
   p.touched.add(key);keep(p)
 }
 function forget(keys,p=P){for(const k of [].concat(keys)){delete p.drafts[k];delete p.err[k];p.touched.add(k)}keep(p)}
-const input=(key,label,{start='',area,onenter,...rest}={})=>h(area?'textarea':'input',{key:'f:'+key,'aria-label':label,value:written(key,start),...(area?{}:{type:'text'}),
+const input=(key,label,{start='',area,onenter,onescape,...rest}={})=>h(area?'textarea':'input',{key:'f:'+key,'aria-label':label,value:written(key,start),...(area?{}:{type:'text'}),
   oninput:e=>{const had=!!P.drafts[key];write(key,e.currentTarget.value,start);if(had!==!!P.drafts[key])draw()},
   // Enter that ends a Korean syllable is not an answer.
-  onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229&&onenter&&(!area||e.ctrlKey||e.metaKey)){e.preventDefault();onenter()}},...rest})
+  onkeydown:e=>{
+    if(e.isComposing||e.keyCode===229)return
+    if(e.key==='Enter'&&onenter&&(!area||e.ctrlKey||e.metaKey)){e.preventDefault();onenter()}
+    else if(e.key==='Escape'&&onescape){e.stopPropagation();onescape()}
+  },...rest})
 
 function say(text,{kind='info',link,p=P}={}){
   if(!p)return
@@ -77,8 +81,9 @@ const linkOf=err=>{
   return d.approval?{view:'asks',approval:d.approval}:d.question?{view:'asks',question:d.question}:typeof d.item==='number'?{view:'card',item:d.item}:d.items?.length?{view:'card',item:d.items[0]}:d.key?{view:'settings',key:d.key}:undefined
 }
 // Every change goes through here, and only from something the person pressed. What was written is
-// let go only after it is saved. at names the field that shows why it was not.
-async function act(name,given,{clear=[],at,done,id=at||name,run}={}){
+// let go only after it is saved. at names the field that shows why it was not, unless refused
+// takes the answer to a better place.
+async function act(name,given,{clear=[],at,done,id=at||name,run,refused}={}){
   const p=P
   if(p.acting.has(id))return
   p.acting.add(id);if(at)delete p.err[at]
@@ -91,6 +96,7 @@ async function act(name,given,{clear=[],at,done,id=at||name,run}={}){
   }catch(err){
     if(!(err instanceof Refused))console.error(err)
     const text=(err instanceof Refused?err.message:'처리하지 못했습니다.')+(err.details?.host?' 처리됐는지 확인한 뒤 다시 시도하세요.':'')
+    if(refused&&refused(err,text,p))return
     if(at)p.err[at]=text
     else say(text,{kind:'error',link:linkOf(err),p})
   }finally{
@@ -128,13 +134,14 @@ const silent=['record','attached','detached','relinked','template.saved','templa
 const loud=c=>c.all||c.kinds.some(k=>!silent.includes(k))
 // Reads again only what this change can have altered on the page that is open.
 function apply(change,p=P){
-  if(!change||change.revision<=p.rev&&!change.all)return
-  p.rev=change.revision
+  const round=change?.kinds?.includes('schedule.round')
+  if(!change||change.revision<=p.rev&&!change.all&&!round)return
+  p.rev=round?Math.max(p.rev||0,change.revision):change.revision
   // The first records of a project change what every page shows.
   const c={items:[],kinds:[],...change,all:change.all||p.over?.project.fresh}
   if(!c.all&&!c.items.length&&!c.kinds.length)return
   if(c.all||c.kinds.includes('setting'))loadSettings(p).then(draw,()=>{})
-  if(p.route.view!=='home'&&(c.all||c.kinds.some(k=>/^(question|approval|problem|setting|status|schedule)/.test(k))))loadBoard(p).then(draw,()=>{})
+  if(p.route.view!=='home'&&(c.all||c.kinds.some(k=>/^(question|approval|problem|setting|status|schedule(?!\.round))/.test(k))))loadBoard(p).then(draw,()=>{})
   if(c.all||!p.data||pages[p.route.view].touches(c,p.data,p.route))soon(p)
 }
 // Many changes at once are read once.
@@ -188,6 +195,9 @@ function take(){
   aim=undefined
   go(g.item?{view:'card',item:g.item}:{view:'asks',question:g.question,approval:g.approval})
 }
+
+// The part of the page the person is in. A task can stand in two of them.
+const part=()=>document.activeElement?.closest?.('section.part')?.dataset.k
 
 // Moving between pages
 function go(route,{replace}={}){

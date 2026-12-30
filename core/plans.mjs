@@ -37,6 +37,15 @@ export function saveTemplate(b,{name,data,remove}){
 }
 export const templates=b=>b.db.all('SELECT id,name,data,updated_at FROM templates ORDER BY name').map(t=>({...t,data:JSON.parse(t.data)}))
 
+// The role of this PC a scheduled command runs as, or a refusal. The command itself is written only
+// in the settings of the PC, and nothing that waits for a person or needs a folder of its own goes this way.
+export function commandRole(b,role){
+  const x=role&&Object.hasOwn(b.settings.get('executors'),role)?b.settings.get('executors')[role]:undefined
+  if(b.settings.get('approvals').some(a=>a.point==='start'))refuse('needs_approval','모든 작업에 시작 승인이 필요한 프로젝트입니다. 승인을 받을 수 있게 작업을 만드는 예약을 쓰세요.')
+  if(x?.use!=='script')refuse('bad_value','이 PC에서 스크립트로 실행하도록 정한 역할을 골라 주세요.',{field:'template'})
+  if(['new','fixed'].includes(x.folder))refuse('bad_value','작업 폴더를 따로 쓰는 역할은 작업을 만드는 예약으로 실행하세요.',{field:'template'})
+  return x
+}
 const MIN=60000,at=v=>typeof v==='string'||Number.isFinite(v)?moment(v):NaN
 export function checkRule(r){
   const keys=Object.keys(r||{}),clock=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t)
@@ -63,22 +72,31 @@ export function nextTime(r,after){
 export function saveSchedule(b,{id,name,job,template,item,rule,missed,enabled,host}){
   const old=id?b.db.get('SELECT * FROM schedules WHERE id=?',id)||refuse('not_found','예약을 찾지 못했습니다.'):undefined
   const next=rule?checkRule(rule):old?JSON.parse(old.rule):refuse('empty','예약 시각을 rule에 적어 주세요.')
-  const kind=job??old?.job??'task',body=template??(old?JSON.parse(old.template):{})
-  if(!['task','backup','verify'].includes(kind))refuse('bad_value','job은 task, backup, verify 중 하나입니다.')
+  const kind=job??old?.job??'task',command=kind==='command',given=template??(old?JSON.parse(old.template):{})
+  const body=command?{role:given.role}:given,late=missed??old?.missed??'latest',where=host===undefined?old?.host??null:host
+  if(!['task','backup','verify','command'].includes(kind))refuse('bad_value','job은 task, backup, verify, command 중 하나입니다.')
   if(missed!==undefined&&!['skip','latest','all','ask'].includes(missed))refuse('bad_value','missed는 skip, latest, all, ask 중 하나입니다.')
-  const on=item===undefined?old?.item_id??null:item===null?null:find(b,item,'task').id
+  if(command&&!['skip','latest'].includes(late))refuse('bad_value','명령 실행의 놓친 회차는 skip이나 latest로 정합니다.',{field:'missed'})
+  const on=command?null:item===undefined?old?.item_id??null:item===null?null:find(b,item,'task').id
   if(kind==='task'&&!on){
     checkBody(b,body,['template'])
     const needs=asked(b,body)
     if(old?.job==='task'&&!old.item_id)keepAsked(b,asked(b,JSON.parse(old.template)),needs)
     if(!body.title&&!body.template)refuse('empty','예약으로 만들 작업의 제목을 template.title에 적어 주세요.')
   }
-  const row={name:clean(name??old?.name??body.title??'예약',120,'예약 이름',{line:true,empty:false}),job:kind,item_id:on,template:JSON.stringify(body),rule:JSON.stringify(next),missed:missed??old?.missed??'latest',enabled:+(enabled??old?.enabled??1),host:host===undefined?old?.host??null:host,updated_at:b.now}
+  if(command){
+    checkBody(b,body)
+    if(!where||where===os.hostname())commandRole(b,body.role)
+    if(old?.job==='task'&&!old.item_id)keepAsked(b,asked(b,JSON.parse(old.template)),[])
+  }
+  const row={name:clean(name??old?.name??body.title??body.role??'예약',120,'예약 이름',{line:true,empty:false}),job:kind,item_id:on,template:JSON.stringify(body),rule:JSON.stringify(next),missed:late,enabled:+(enabled??old?.enabled??1),host:where,updated_at:b.now}
   // Turning one on again starts from now. What passed while it was off was not missed.
   row.next_at=row.enabled?(old?.enabled&&old.rule===row.rule?old.next_at:nextTime(next,b.now)):null
   if(row.enabled&&row.next_at===null)refuse('past','이미 지난 시각입니다. 앞으로의 시각을 적어 주세요.',{field:'rule'})
   if(old)b.db.update('schedules',old.id,row)
   else b.db.insert('schedules',{id:id=randomUUID(),...row,created_by:b.actor.name,created_at:b.now})
+  // What was open belongs to what it did before.
+  if(command&&old&&old.job!=='command')b.db.run("UPDATE occurrences SET status='skipped' WHERE schedule_id=? AND (status='ask' OR status='started' AND item_id IS NULL)",id)
   b.event(old?'schedule.changed':'schedule.added',on,row.name,{schedule:id,enabled:!!row.enabled})
   return {status:'saved',id,next_at:row.next_at}
 }
@@ -90,8 +108,21 @@ export function dropSchedule(b,{id}){
   return {status:'stopped'}
 }
 function begin(b,s,due,after){
-  if(!b.db.run("INSERT OR IGNORE INTO occurrences VALUES(?,?,'started',NULL,?,'')",s.id,due,b.now).changes&&
+  if(!b.db.run("INSERT OR IGNORE INTO occurrences(schedule_id,due_at,status,at) VALUES(?,?,'started',?)",s.id,due,b.now).changes&&
      !b.db.run("UPDATE occurrences SET status='started',at=? WHERE schedule_id=? AND due_at=? AND status='ask'",b.now,s.id,due).changes)return
+  if(s.job==='command'){
+    const role=JSON.parse(s.template).role
+    if(b.db.get("SELECT 1 x FROM occurrences WHERE schedule_id=? AND due_at<>? AND status='started' AND item_id IS NULL",s.id,due))return void jobDone(b,{schedule:s.id,due_at:due,later:true,note:'앞 회차가 아직 실행 중'})
+    try{
+      const executor=commandRole(b,role)
+      // Known before it starts, so that it counts as running for its whole time even if its process is never written down.
+      b.db.run('UPDATE occurrences SET detail=? WHERE schedule_id=? AND due_at=?',JSON.stringify({timeout:executor.timeout||60}),s.id,due)
+      return {schedule:s.id,due_at:due,job:s.job,name:s.name,executor}
+    }catch(err){
+      if(!(err instanceof BoardError))throw err
+      return void jobDone(b,{schedule:s.id,due_at:due,ok:false,note:err.message})
+    }
+  }
   if(s.job!=='task')return {schedule:s.id,due_at:due,job:s.job}
   // One that cannot start does not stop the others, and what it met is kept.
   const key='schedule:'+s.id
@@ -142,7 +173,7 @@ export function due(b,{host=null}={}){
     }
     const fresh=times.length&&b.now-times.at(-1)<=GRACE?[times.pop()]:[]
     const run=s.missed==='all'?times:s.missed==='latest'&&!fresh.length?times.slice(-1):[]
-    for(const t of times)if(!run.includes(t))b.db.run('INSERT OR IGNORE INTO occurrences VALUES(?,?,?,NULL,?,?)',s.id,t,s.missed==='ask'?'ask':'skipped',b.now,'실행 환경이 꺼져 있던 회차')
+    for(const t of times)if(!run.includes(t))b.db.run('INSERT OR IGNORE INTO occurrences(schedule_id,due_at,status,at,note) VALUES(?,?,?,?,?)',s.id,t,s.missed==='ask'?'ask':'skipped',b.now,'실행 환경이 꺼져 있던 회차')
     const over=count-run.length-fresh.length
     if(over)b.event(s.missed==='ask'?'schedule.missed':'schedule.skipped',s.item_id,s.name,{schedule:s.id,count:over})
     let last=run.length&&s.missed==='all'&&!s.item_id?b.db.value("SELECT i.number FROM occurrences o JOIN items i ON i.id=o.item_id WHERE o.schedule_id=? AND i.status NOT IN ('done','canceled') ORDER BY o.due_at DESC LIMIT 1",s.id):undefined
@@ -164,10 +195,37 @@ export function settleMissed(b,{id,due_at,run}){
   b.event('schedule.settled',s.item_id,s.name,{schedule:s.id,run:!!run,count:rows.length})
   return {status:'saved',jobs}
 }
-export function jobDone(b,{schedule,due_at,ok,note=''}){
-  b.db.run('UPDATE occurrences SET status=?,note=?,at=? WHERE schedule_id=? AND due_at=?',ok?'done':'failed',String(note).slice(0,500),b.now,schedule,due_at)
-  b.event('schedule.result',undefined,b.db.value('SELECT name FROM schedules WHERE id=?',schedule)||'',{schedule,ok:!!ok})
+// How many rounds of a command are kept. One that runs every few minutes would fill the board.
+const KEEP=100
+// The result of a round that made no task. A failure is one question until a later round goes well.
+// later: it did nothing this time, which is neither.
+export function jobDone(b,{schedule,due_at,ok,later=false,note=''}){
+  const s=b.db.get('SELECT * FROM schedules WHERE id=?',schedule),status=later?'skipped':ok?'done':'failed'
+  // A board restored meanwhile does not know this round.
+  if(!s||!b.db.run('UPDATE occurrences SET status=?,note=?,ended_at=? WHERE schedule_id=? AND due_at=?',status,String(note).slice(0,500),b.now,schedule,due_at).changes)return
+  // The round tells what it was. Its schedule may have been given something else to do meanwhile.
+  const command=s.job==='command'||b.db.value('SELECT detail FROM occurrences WHERE schedule_id=? AND due_at=?',schedule,due_at)!=='{}',near=(way,order)=>b.db.value(`SELECT status FROM occurrences WHERE schedule_id=? AND due_at${way}? AND status IN ('done','failed') ORDER BY due_at ${order} LIMIT 1`,schedule,due_at)
+  const before=near('<','DESC'),newer=near('>','ASC')
+  // The last one that ran stays, however many were passed over since.
+  if(command)b.db.run("DELETE FROM occurrences WHERE schedule_id=?1 AND status IN ('done','failed','skipped') AND item_id IS NULL AND due_at<=(SELECT due_at FROM occurrences WHERE schedule_id=?1 ORDER BY due_at DESC LIMIT 1 OFFSET ?2) AND due_at IS NOT (SELECT max(due_at) FROM occurrences WHERE schedule_id=?1 AND status IN ('done','failed'))",schedule,KEEP)
+  if(later)return
+  // The history is kept for ever, so of a command only a change of the outcome goes there.
+  if(!command||status!==before)b.event('schedule.result',undefined,s.name,{schedule,ok:!!ok})
+  if(newer)return
+  const key='schedule:'+schedule
+  if(ok)withdraw(b,{key})
+  else b.ask({kind:'problem',title:command?'예약 "'+s.name+'"의 명령이 실패했습니다.':(s.job==='backup'?'백업':'백업 검증')+'에 실패했습니다.',body:note,key})
 }
+export function commandStarted(b,{schedule,due_at,detail}){
+  b.db.run("UPDATE occurrences SET detail=?,at=? WHERE schedule_id=? AND due_at=? AND status='started'",JSON.stringify(detail),b.now,schedule,due_at)
+}
+export const openCommands=b=>b.db.all("SELECT o.schedule_id schedule,o.due_at,o.at,o.detail FROM schedules s JOIN occurrences o ON o.schedule_id=s.id WHERE s.job='command' AND o.status='started' AND o.item_id IS NULL").map(o=>({...o,detail:JSON.parse(o.detail)}))
+// It ended without a word. Whether it did its work is not known. A result may have come just now.
+export function commandLost(b,o){
+  if(b.db.value('SELECT status FROM occurrences WHERE schedule_id=? AND due_at=?',o.schedule,o.due_at)==='started')jobDone(b,{...o,ok:false,note:'명령이 결과를 남기지 않고 끝났습니다. 실제로 처리됐는지 확인하세요.'})
+}
+// Changes when a round of a command begins or ends, which the history does not tell.
+export const lastRound=b=>b.db.value("SELECT max(coalesce(o.ended_at,o.at)) FROM schedules s JOIN occurrences o ON o.schedule_id=s.id WHERE s.job='command'")
 // When the next thing happens by the clock alone, so that one timer is enough.
 // A moment that has passed is not told again, or whoever waits for a free place would be woken for
 // ever. The last seconds still count, since one may have passed while the caller was at work.

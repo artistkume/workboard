@@ -63,7 +63,7 @@
 | `away` | 자리 비움 | 이 PC | `false` | 사용자가 직접 켜고 끈다 |
 | `screen` | 화면 사용 | 이 PC, 프로젝트별 | `"allowed-only"` | never 금지, allowed-only 자리를 비웠다고 표시한 동안만, hours 정한 시간, always 항상 |
 | `screenHours` | 화면을 쓸 시간 | 이 PC | `{"from":"01:00","to":"07:00"}` | screen이 hours일 때 쓴다 |
-| `sections` | 현황판 순서 | 개인, 프로젝트별 | `["attention","active","next","held","groups","schedules","done"]` | 적지 않은 영역은 숨긴다 |
+| `sections` | 현황판 순서 | 개인, 프로젝트별 | `["attention","active","next","held","groups","schedules","done"]` | 적지 않은 영역은 숨긴다. `shown`을 적으면 현황 표시만 하는 작업 중 시작 전인 것이 `next`에서 빠져 그곳에 나온다 |
 | `views` | 저장한 보기 | 개인, 프로젝트별 | `[]` | [{"name":"검토할 일","filter":{"status":["held"]},"favorite":true}] |
 
 ## 알림

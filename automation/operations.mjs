@@ -2,22 +2,27 @@ import {refuse} from '../core/error.mjs'
 import {find} from '../core/items.mjs'
 import {endRun,holds,ownerOf,busy} from '../core/runs.mjs'
 import {waitingFor} from '../core/query.mjs'
+import {unassigned} from '../core/rules.mjs'
 import * as orca from './ai/orca.mjs'
 import {usageReader} from './ai/usage.mjs'
-import {Dispatcher,HOST,limitsOf,preview,unsaved} from './dispatch.mjs'
+import {Dispatcher,HOST,limitsOf,noRoom,preview,unsaved} from './dispatch.mjs'
 import {screenOpen} from './screen.mjs'
 
 const item=['i','작업 번호']
 let read
 export const operations={
   'assign.status':{help:'역할별 자리와 기다리는 작업, 기다리는 이유. 기록만 읽는다',input:{},run:board=>{
-    const s=board.settings,base={automatic:s.get('automatic'),paused:s.get('paused'),speed:s.get('speed'),limit:s.get('limit'),host:HOST}
-    if(!board.open())return {...base,roles:[],queue:[]}
+    const s=board.settings,base={automatic:s.get('automatic'),paused:s.get('paused'),speed:s.get('speed'),limit:s.get('limit'),limitHere:s.get('limitHere'),host:HOST}
+    const executors=s.get('executors'),names=[...new Set([...s.get('roles').map(r=>r.key),...Object.keys(executors)])]
+    // hurried is what the speeding up before a reset may raise auto to.
+    const limits=role=>({...limitsOf(s,role),...(s.get('accelerate')?{hurried:limitsOf(s,role,{fast:true}).auto}:{}),ready:!!executors[role]})
+    if(!board.open())return {...base,busy:0,roles:names.map(role=>({role,busy:0,...limits(role),full:{auto:null,extra:null},waiting:0})),queue:[]}
     return board.read({kind:'user',name:'user'},b=>{
       const waiting=b.db.all("SELECT i.id,i.number,i.title,i.role,i.status,i.request,i.priority,i.created_at,coalesce(i.mode,g.mode,?) mode FROM items i LEFT JOIN items g ON g.id=i.group_id WHERE i.type='task' AND (i.request IS NOT NULL AND i.status IN ('waiting','held') OR i.status='waiting' AND coalesce(i.mode,g.mode,?)='auto') ORDER BY i.request IS NULL,i.priority DESC,i.number LIMIT 100",s.get('mode'),s.get('mode'))
-      const names=[...new Set([...s.get('roles').map(r=>r.key),...Object.keys(s.get('executors'))])]
-      return {...base,roles:names.map(role=>({role,busy:busy(b,role,HOST),...limitsOf(s,role),ready:!!s.get('executors')[role],waiting:waiting.filter(x=>x.role===role).length})),
-        queue:waiting.map(({id,...x})=>({...x,waits:x.role?waitingFor(b,{id,status:x.status}):[{kind:'role',text:'역할을 정하지 않음'}]}))}
+      // full tells why the next task of the role has no place, given out by itself or asked for as an extra one.
+      const full=role=>({auto:noRoom(b,{role},HOST)||null,extra:noRoom(b,{role,request:'extra'},HOST)||null})
+      return {...base,busy:busy(b,undefined,HOST),roles:names.map(role=>({role,busy:busy(b,role,HOST),...limits(role),full:full(role),waiting:waiting.filter(x=>x.role===role).length})),
+        queue:waiting.map(({id,...x})=>({...x,waits:waitingFor(b,{id,status:x.status}),unassigned:unassigned(b,x,{executors})}))}
     })
   }},
   'assign.preview':{help:'지금 배정하면 어떤 모델이 맡는지, 아니면 무엇을 기다리는지. 배정하지 않는다',input:{item},run:(board,{item})=>preview(new Dispatcher(board,{orca,usage:read??=usageReader()}),item)},

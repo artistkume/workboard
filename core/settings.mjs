@@ -61,7 +61,7 @@ export const table={
   'backupFolder':{scope:'pc',each:true,area:'data',label:'백업 폴더',default:null,ok:maybe(folder),help:'null이면 ~/.rkard-workboard/backups'},
   'diagnose':{scope:'pc',area:'data',label:'상세 진단',default:false,ok:bool,momentary:true,help:'켠 동안에만 배정과 모델 선택의 판단 과정을 이력에 남긴다'},
 
-  'sections':{scope:'personal',each:true,area:'screen',label:'현황판 순서',default:['attention','active','next','held','groups','schedules','done'],ok:v=>listOf(one('attention','active','next','held','groups','schedules','done'),7)(v)&&new Set(v).size===v.length,help:'적지 않은 영역은 숨긴다'},
+  'sections':{scope:'personal',each:true,area:'screen',label:'현황판 순서',default:['attention','active','next','held','groups','schedules','done'],ok:v=>listOf(one('attention','active','next','shown','held','groups','schedules','done'),8)(v)&&new Set(v).size===v.length,help:'적지 않은 영역은 숨긴다. shown을 적으면 현황 표시만 하는 작업 중 시작 전인 것이 next에서 빠져 그곳에 나온다'},
   'notify':{scope:'personal',area:'notice',label:'선택 알림',default:{group:false,schedule:false,requested:false,system:false},ok:v=>v&&only(v,['group','schedule','requested','system'])&&Object.values(v).every(bool),help:'group 과제 완료, schedule 예약 결과, requested 직접 실행한 작업 완료, system Orca 바탕화면 알림도 사용'},
   'watch':{scope:'personal',each:true,area:'notice',label:'완료를 알릴 작업',default:[],ok:listOf(int(1,1e9),500),help:'작업 번호'},
   'views':{scope:'personal',each:true,area:'screen',label:'저장한 보기',default:[],ok:listOf(v=>v&&only(v,['name','filter','favorite'])&&text(60)(v.name)&&!!v.name&&v.filter&&typeof v.filter==='object',100),help:'[{"name":"검토할 일","filter":{"status":["held"]},"favorite":true}]'}

@@ -4,7 +4,7 @@ import {person} from '../core/board.mjs'
 import {pathOf} from '../core/files.mjs'
 import {home,readJson} from '../core/place.mjs'
 import {modeOf} from '../core/query.mjs'
-import {blockers} from '../core/rules.mjs'
+import {blockers,unassigned} from '../core/rules.mjs'
 import {table} from '../core/settings.mjs'
 import {digest,listBackups,rowCount} from './backup.mjs'
 
@@ -106,11 +106,11 @@ function assign(b,say){
   for(const r of b.db.all("SELECT role,count(*) n FROM runs WHERE status IN ('starting','running') GROUP BY role"))role(r.role).running=r.n
   const rows=b.db.all("SELECT * FROM items WHERE type='task' AND status IN ('waiting','held') ORDER BY number")
   for(const r of rows){
-    const auto=modeOf(b,r)==='auto',stops=blockers(b,r,{auto}).map(x=>({kind:x.kind,text:x.kind==='needs'?'선행 작업':x.kind==='question'?'답변':x.kind==='approval'?'착수 승인':x.kind==='held'?'보류. '+x.text:x.text}))
+    const auto=modeOf(b,r)==='auto',none=auto&&unassigned(b,r,{executors}),stops=blockers(b,r).map(x=>({kind:x.kind,text:x.kind==='needs'?'선행 작업':x.kind==='question'?'답변':x.kind==='approval'?'착수 승인':x.kind==='held'?'보류. '+x.text:x.text}))
     if(auto){
       if(!automatic)stops.push({kind:'automatic',text:'이 PC에서 자동 배정이 꺼져 있음'})
       else if(s.get('paused'))stops.push({kind:'paused',text:'자동 배정 일시 중지'})
-      if(r.role&&automatic&&!executors[r.role])stops.push({kind:'executor',text:'역할 '+r.role+'의 실행 방법이 없음'})
+      if(none&&(automatic||none.kind==='role'))stops.push(none)
       role(r.role).waiting++
       if(!stops.length)role(r.role).ready++
     }

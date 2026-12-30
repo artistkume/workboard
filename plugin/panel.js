@@ -35,7 +35,7 @@ function draw(){
   document.title=P?P.name+' 작업판':'작업판'
   const to=P?.reach
   if(to){
-    const found=to.focus&&app.querySelector('[data-k="'+CSS.escape(to.focus)+'"]'),ready=P.data||P.fail
+    const at=k=>'[data-k="'+CSS.escape(k)+'"]',found=to.focus&&(to.near&&app.querySelector(at(to.near)+' '+at(to.focus))||app.querySelector(at(to.focus))),ready=P.data||P.fail
     if(found){found.focus({preventScroll:to.top!==undefined});if(to.top===undefined)found.scrollIntoView({block:'nearest'})}
     if(to.top!==undefined&&ready)scrollTo(0,to.top)
     if(ready||found&&to.top===undefined)P.reach=null

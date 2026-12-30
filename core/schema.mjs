@@ -4,7 +4,7 @@
 export const APPLICATION=0x57424434 // "WBD4": tells this format from the boards of 3.x
 
 export const statuses=['waiting','active','held','done','canceled']
-export const statusNames={waiting:'대기',active:'진행',held:'보류',done:'완료',canceled:'취소'}
+export const statusNames={waiting:'시작 전',active:'진행',held:'보류',done:'완료',canceled:'취소'}
 export const modes=['manual','auto','external','board']
 export const recordTypes={decision:'결정',change:'변경',finding:'발견',cause:'원인',fix:'해결',warning:'주의사항',handover:'인계',result:'결과',memo:'메모'}
 export const linkKinds={needs:'선행',related:'관련',follows:'후속'}
@@ -248,7 +248,43 @@ CREATE TRIGGER approvals_once BEFORE UPDATE OF used_at,used_key ON approvals WHE
   BEGIN SELECT RAISE(ABORT,'an approval is used once'); END;
 CREATE TRIGGER approvals_stay BEFORE DELETE ON approvals BEGIN SELECT RAISE(ABORT,'an approval stays'); END;
 `
-export const versions=[first]
+// A schedule may run a command. Each round keeps when it began and ended, and the process that runs it.
+// SQLite cannot change a CHECK, so both tables are made anew with their rows.
+const second=`
+CREATE TABLE schedules2 (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  job TEXT NOT NULL CHECK(job IN ('task','backup','verify','command')),
+  item_id TEXT REFERENCES items(id),
+  template TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(template)),
+  rule TEXT NOT NULL CHECK(json_valid(rule)),
+  missed TEXT NOT NULL DEFAULT 'latest' CHECK(missed IN ('skip','latest','all','ask')),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  host TEXT,
+  next_at INTEGER,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE occurrences2 (
+  schedule_id TEXT NOT NULL REFERENCES schedules2(id),
+  due_at INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('started','done','failed','skipped','ask')),
+  item_id TEXT REFERENCES items(id),
+  at INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  ended_at INTEGER,
+  detail TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(detail)),
+  PRIMARY KEY(schedule_id,due_at)
+) STRICT, WITHOUT ROWID;
+INSERT INTO schedules2 SELECT * FROM schedules;
+INSERT INTO occurrences2(schedule_id,due_at,status,item_id,at,note) SELECT * FROM occurrences;
+DROP TABLE occurrences;
+DROP TABLE schedules;
+ALTER TABLE schedules2 RENAME TO schedules;
+ALTER TABLE occurrences2 RENAME TO occurrences;
+`
+export const versions=[first,second]
 export const VERSION=versions.length
 // Rows are copied in this order so that every reference exists before it is used.
 export const tables=['meta','settings','items','links','tags','item_tags','runs','events','records','record_items','questions','approvals','attachments','templates','schedules','occurrences']

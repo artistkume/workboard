@@ -24,7 +24,7 @@ const fieldInput={
   escalate:['s','해결하지 못한 문제를 받을 곳. user 또는 역할'],needs_screen:['b','화면을 써야 하는 작업'],approvals:['j','필요한 승인 [{"point":"start|action|complete","action":"이름"}]'],
   completion:['s','과제 완료 방식. explicit 직접, auto 작업이 다 끝나면'],due_at:['s','기한'],ack:['b','완료 후 사용자 확인 표시를 쓴다'],extra:['j','추가 속성']
 }
-const filters={type:['s','task 또는 group'],status:['l',Object.entries(statusNames).map(x=>x.join(' ')).join(', ')],open:['b','끝나지 않은 것만'],group:['i','소속 과제'],role:['l','역할'],category:['l','종류'],priority:['l','우선순위'],tag:['l','태그'],mode:['s','실행 방식'],owner:['s','담당 세션이나 모델'],text:['s','글'],
+const filters={type:['s','task 또는 group'],status:['l',Object.entries(statusNames).map(x=>x.join(' ')).join(', ')],open:['b','끝나지 않은 것만'],group:['i','소속 과제'],role:['l','역할'],category:['l','종류'],priority:['l','우선순위'],tag:['l','태그'],mode:['l','실행 방식'],owner:['s','담당 세션이나 모델'],text:['s','글'],
   by:['s','기간 기준. created, updated, finished'],from:['s','부터. 2026-01-01 또는 7d'],to:['s','까지'],unseen:['b','확인하지 않은 결과'],manualHold:['b','사용자가 재개할 것'],review:['b','답, 승인이나 판단이 필요한 것'],overdue:['b','기한이 지난 것']}
 const paging={limit:['n','가져올 수. 최대 500'],offset:['n','건너뛸 수']}
 const none=()=>({items:[],total:0})
@@ -78,7 +78,7 @@ export const operations={
   templates:{help:'업무 템플릿 목록',input:{},none:()=>[],run:P.templates},
   'template.save':{help:'반복 업무의 기본값과 승인 조건을 저장한다',write:true,input:{name:['s','이름'],data:['j','add와 같은 항목'],remove:['b','지운다']},run:P.saveTemplate},
   schedules:{help:'예약 목록',input:{limit:paging.limit},none:()=>[],run:Q.schedules},
-  'schedule.save':{help:'예약을 만들거나 바꾼다. 예약해도 필요한 승인은 그대로 받는다',write:true,input:{id:['s','바꿀 예약'],name:['s','이름'],job:['s','task, backup, verify'],template:['j','시각마다 만들 작업'],item:['i','시각에 실행할 기존 작업'],rule:['j','{"at":"2026-01-31T09:00"}, {"every":분}, {"time":"09:00","days":[1]}, {"time":"09:00","date":1}'],missed:['s','놓쳤을 때 skip 건너뛰기, latest 최근 1회, all 전부, ask 확인'],enabled:['b','켜기'],host:['s','실행할 PC 이름. 비우면 자동 배정을 켠 PC']},run:P.saveSchedule},
+  'schedule.save':{help:'예약을 만들거나 바꾼다. 예약해도 필요한 승인은 그대로 받는다',write:true,input:{id:['s','바꿀 예약'],name:['s','이름'],job:['s','task, backup, verify, command. command는 작업을 만들지 않고 명령만 실행한다'],template:['j','시각마다 만들 작업. command는 {"role":"스크립트로 실행하는 역할"}'],item:['i','시각에 실행할 기존 작업'],rule:['j','{"at":"2026-01-31T09:00"}, {"every":분}, {"time":"09:00","days":[1]}, {"time":"09:00","date":1}'],missed:['s','놓쳤을 때 skip 건너뛰기, latest 최근 1회, all 전부, ask 확인'],enabled:['b','켜기'],host:['s','실행할 PC 이름. 비우면 자동 배정을 켠 PC']},run:P.saveSchedule},
   'schedule.stop':{help:'예약을 끈다. 작업은 남는다',write:true,input:{id:['s','예약']},run:P.dropSchedule},
   'schedule.missed':{help:'놓친 회차를 실행하거나 건너뛴다',write:true,input:{id:['s','예약'],due_at:['n','회차. 비우면 모두'],run:['b','실행한다']},run:P.settleMissed},
 

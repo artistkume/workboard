@@ -1,7 +1,8 @@
 import {refuse} from './error.mjs'
 import {find,moment} from './items.mjs'
-import {blockers,busyGroups,closed,modeOf,requirements} from './rules.mjs'
+import {blockers,busyGroups,closed,modeOf,requirements,unassigned} from './rules.mjs'
 import {page} from './records.mjs'
+import {modes} from './schema.mjs'
 import {shown} from './files.mjs'
 
 const ago=(v,end)=>v===undefined||v===null||v===''?undefined:/^\d+d$/.test(v)?Date.now()-parseInt(v)*86400000:moment(v,{end})
@@ -19,7 +20,8 @@ function where(b,f={}){
   if(f.priority!==undefined)set('i.priority',many(f.priority))
   if(f.group!==undefined)f.group===null?put('i.group_id IS NULL'):put('i.group_id=?',find(b,f.group,'group').id)
   if(f.tag)for(const t of many(f.tag))put('EXISTS(SELECT 1 FROM item_tags x JOIN tags t ON t.id=x.tag_id WHERE x.item_id=i.id AND t.name=?)',t)
-  if(f.mode)put('coalesce(i.mode,g.mode,?)=?',b.settings.get('mode'),f.mode)
+  const m=[f.mode??[]].flat().filter(Boolean)
+  if(m.length)put(`coalesce(i.mode,g.mode,?) IN (${m.map(()=>'?').join(',')})`,b.settings.get('mode'),...m)
   if(f.owner)put('EXISTS(SELECT 1 FROM runs o WHERE o.item_id=i.id AND (o.session=? OR o.executor=? OR o.model=?))',f.owner,f.owner,f.owner)
   const day={created:'i.created_at',updated:'i.updated_at',finished:'i.finished_at'}[f.by||'updated']
   if(!day)refuse('bad_value','by는 created, updated, finished 중 하나입니다.')
@@ -34,12 +36,28 @@ function where(b,f={}){
 }
 const orders={next:"i.priority DESC,i.number",recent:'i.updated_at DESC',finished:'i.finished_at DESC',created:'i.created_at DESC',number:'i.number'}
 export const waitingFor=(b,x)=>x.status==='waiting'||x.status==='held'?blockers(b,b.db.get('SELECT * FROM items WHERE id=?',x.id)):[]
+// What a row waits for, and why nobody is given it by itself. The second is told only where tasks are
+// given out. A chat that holds a task is its worker already, and what is held by hand says why it is
+// held. The settings are read once for all rows.
+function reasonsOf(b){
+  const automatic=b.settings.get('automatic'),executors=b.settings.get('executors')
+  return x=>{
+    if(!['waiting','held'].includes(x.status))return {}
+    const r=b.db.get('SELECT * FROM items WHERE id=?',x.id),waits=blockers(b,r)
+    const told=x.type==='task'&&(x.request||automatic)&&(!x.run||['auto','now'].includes(x.origin)),none=told&&unassigned(b,r,{own:!!x.run,executors})
+    return {...(waits.length?{waits}:{}),...(none&&!(x.status==='held'&&none.kind==='mode')?{unassigned:none}:{})}
+  }
+}
+// How many waiting tasks the queue would give out, once what they wait for is settled.
+const assignable=(b,executors=b.settings.get('executors'))=>b.db.all("SELECT coalesce(i.mode,g.mode,?) mode,i.role,i.request IS NOT NULL request,count(*) n FROM items i LEFT JOIN items g ON g.id=i.group_id WHERE i.type='task' AND i.status='waiting' GROUP BY 1,2,3",b.settings.get('mode'))
+  .reduce((n,x)=>unassigned(b,x,{executors})?n:n+x.n,0)
 export function list(b,{limit=50,offset=0,sort,count=true,waits=true,...f}={}){
   const {w,a}=where(b,f),by=orders[sort||(f.status&&many(f.status).every(s=>['done','canceled'].includes(s))?'finished':'next')]
   if(!by||sort&&!Object.hasOwn(orders,sort))refuse('bad_value','sort는 '+Object.keys(orders).join(', ')+' 중 하나입니다.')
   const items=b.db.all(`SELECT ${columns} ${from} WHERE ${w} ORDER BY ${by} LIMIT ? OFFSET ?`,...a,page(limit),offset|0)
+  const reasons=waits&&reasonsOf(b)
   for(const x of items){
-    if(waits){const s=waitingFor(b,x);if(s.length)x.waits=s}
+    if(waits)Object.assign(x,reasons(x))
     if(x.type==='group')x.progress=progress(b,x.id)
   }
   return {items,...(count?{total:b.db.value(`SELECT count(*) ${from} WHERE ${w}`,...a)}:{})}
@@ -114,17 +132,20 @@ export function search(b,{text,limit=30,offset=0,kinds}={}){
 export function overview(b){
   const count=Object.fromEntries(b.db.all("SELECT status,count(*) n FROM items WHERE type='task' GROUP BY status").map(x=>[x.status,x.n]))
   const pick=(f,limit)=>list(b,{type:'task',limit,count:false,...f}).items
-  const automatic=b.settings.get('automatic')
+  const automatic=b.settings.get('automatic'),reasons=reasonsOf(b),sections=b.settings.get('sections')
+  // Cards that only show another program's work leave the next tasks once they have a part of their own.
+  const shown=sections.includes('shown')&&list(b,{type:'task',status:'waiting',mode:'board',limit:8})
   return {revision:b.db.revision(),project:{name:b.place.name,root:b.place.root},counts:count,
     attention:{questions:questions(b,{limit:20,max:500}),approvals:approvals(b,{limit:20,max:500}),held:pick({manualHold:true},10),unseen:pick({unseen:true},10),overdue:pick({overdue:true},10)},
-    active:pick({status:'active'},50),next:pick({status:'waiting'},8),held:b.db.all(`SELECT ${columns} ${from} WHERE i.type='task' AND i.status='held' AND i.resume_on<>'manual' ORDER BY i.updated_at DESC LIMIT 10`).map(x=>({...x,waits:waitingFor(b,x)})),
+    active:pick({status:'active'},50),next:pick({status:'waiting',...(shown?{mode:modes.filter(m=>m!=='board')}:{})},8),...(shown?{shown}:{}),held:b.db.all(`SELECT ${columns} ${from} WHERE i.type='task' AND i.status='held' AND i.resume_on<>'manual' ORDER BY i.updated_at DESC LIMIT 10`).map(x=>({...x,...reasons(x)})),
     groups:list(b,{type:'group',open:true,limit:20,count:false}).items,groupLimit:{busy:busyGroups(b),max:b.settings.get('maxGroups')},
     done:pick({status:['done'],waits:false},6),schedules:schedules(b,{limit:6}),
-    sections:b.settings.get('sections'),uses:{automatic,paused:b.settings.get('paused'),speed:b.settings.get('speed'),away:b.settings.get('away'),roles:b.settings.get('roles').map(x=>x.key),ai:Object.values(b.settings.get('executors')).some(x=>x.use==='ai')}}
+    sections,...(automatic?{assignable:assignable(b)}:{}),uses:{automatic,paused:b.settings.get('paused'),speed:b.settings.get('speed'),away:b.settings.get('away'),roles:b.settings.get('roles').map(x=>x.key),ai:Object.values(b.settings.get('executors')).some(x=>x.use==='ai')}}
 }
+// A round of a command that was passed over does not hide how the last one that ran went.
 export const schedules=(b,{limit=100}={})=>b.db.all(`SELECT s.id,s.name,s.job,s.template,s.rule,s.missed,s.enabled,s.host,s.next_at,i.number item,
     (SELECT count(*) FROM occurrences o WHERE o.schedule_id=s.id AND o.status='ask') asks FROM schedules s LEFT JOIN items i ON i.id=s.item_id ORDER BY s.enabled DESC,s.next_at IS NULL,s.next_at LIMIT ?`,page(limit))
-  .map(s=>({...s,enabled:!!s.enabled,template:JSON.parse(s.template),rule:JSON.parse(s.rule),last:b.db.get('SELECT o.due_at,o.status,o.note,o.at,i.number item FROM occurrences o LEFT JOIN items i ON i.id=o.item_id WHERE o.schedule_id=? ORDER BY o.due_at DESC LIMIT 1',s.id)||null,
+  .map(s=>({...s,enabled:!!s.enabled,template:JSON.parse(s.template),rule:JSON.parse(s.rule),last:b.db.get('SELECT o.due_at,o.status,o.note,o.at,o.ended_at,i.number item FROM occurrences o LEFT JOIN items i ON i.id=o.item_id WHERE o.schedule_id=? ORDER BY '+(s.job==='command'?"o.status='skipped',":'')+'o.due_at DESC LIMIT 1',s.id)||null,
     ...(s.asks?{asked:b.db.all("SELECT due_at FROM occurrences WHERE schedule_id=? AND status='ask' ORDER BY due_at LIMIT 50",s.id).map(o=>o.due_at)}:{})}))
 
 // Times come from the recorded changes only. What was not recorded is not guessed.

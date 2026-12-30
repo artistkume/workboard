@@ -97,6 +97,7 @@ function settle(b){
     b.db.update('approvals',a.id,{status:'replaced'})
     b.event('approval.replaced',a.item_id,'백업에서 복원함',{number:a.number,was:a.status})
   }
+  b.db.run("UPDATE occurrences SET status='skipped',note='백업에서 복원함' WHERE status='started' AND item_id IS NULL")
   const schedules=b.db.all('SELECT id,item_id,name FROM schedules WHERE enabled=1')
   for(const s of schedules){
     b.db.update('schedules',s.id,{enabled:0,next_at:null,updated_at:b.now})
@@ -141,7 +142,7 @@ export async function restore(board,{id,file,confirm=false,partial=false},actor)
       }
       if(done.status!=='restored')refuse('busy','복원을 준비하는 동안 새 변경이 계속 저장되어 진행하지 않았습니다. 자동 배정을 잠시 멈추고 다시 시도하세요.')
     }catch(err){undo?.();throw err}
-    return {...about,...done,missing,paused:!!undo,message:'복원했습니다. 진행 중이던 작업은 보류, 예약은 꺼짐, 쓰지 않은 승인은 무효로 바꿨습니다.'+(undo?' 자동 배정도 일시 중지했으니 대기 작업을 확인한 뒤 다시 켜세요.':'')}
+    return {...about,...done,missing,paused:!!undo,message:'복원했습니다. 진행 중이던 작업은 보류, 예약은 꺼짐, 쓰지 않은 승인은 무효로 바꿨습니다.'+(undo?' 자동 배정도 일시 중지했으니 시작 전인 작업을 확인한 뒤 다시 켜세요.':'')}
   })
 }
 // The same steps in a folder of its own, looked at with the ordinary reading operations.

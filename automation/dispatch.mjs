@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {actorOf} from '../core/board.mjs'
 import {find} from '../core/items.mjs'
-import {awaited,blockers,closed,needed} from '../core/rules.mjs'
+import {awaited,blockers,closed,needed,unassigned} from '../core/rules.mjs'
 import {modeOf} from '../core/query.mjs'
 import * as Runs from '../core/runs.mjs'
 import * as Plans from '../core/plans.mjs'
@@ -18,6 +18,7 @@ import {screenOpen} from './screen.mjs'
 
 export const HOST=os.hostname()
 const MIN=60000,me=actorOf('automation')
+const living=pid=>{try{process.kill(pid,0);return true}catch(err){return err.code==='EPERM'}}
 const backOff=n=>[1,5,15,60][Math.min(n,4)-1]*MIN
 // How many files of one folder are not committed. A folder that is no repository has none to protect,
 // and neither has any folder of a PC without Git.
@@ -26,11 +27,20 @@ export const unsaved=folder=>new Promise(done=>execFile('git',['--no-optional-lo
 export const dirty=async folder=>{const n=await unsaved(folder);return n===undefined?undefined:n>0}
 
 // How many workers a role may have here: auto for the queue, total with those the person asks for.
+// max is what the settings of the role name, and why tells what makes auto less than that.
 export function limitsOf(settings,role,{fast=false}={}){
   const speed=settings.get('away')&&settings.get('awaySpeed')||(fast?'fast':settings.get('speed'))
   const table=settings.get('speeds')[speed],x=settings.get('executors')[role],wish=table[role]??table['*']??1
-  const places=x?.folder==='fixed'?x.folders.length:32,total=Math.min(x?.max??wish,places)
-  return {auto:Math.min(wish,total),total}
+  const places=x?.folder==='fixed'?x.folders.length:32,max=x?.max??null,total=Math.min(max??wish,places),auto=Math.min(wish,total)
+  const why=auto<(max??wish)?[...(places===auto?[{key:'executors',folders:places}]:[]),...(wish===auto?[{key:'speeds',speed,count:wish}]:[])]:[]
+  return {auto,total,max,why}
+}
+// Why there is no place for one more, by the limits of the role and of this project.
+export function noRoom(b,r,host,fast){
+  const limit=limitsOf(b.settings,r.role,{fast}),places=r.request==='extra'?limit.total:limit.auto,here=b.settings.get('limitHere')
+  if(!places)return r.role+' 역할의 동시 실행 수가 0개임'
+  if(Runs.busy(b,r.role,host)>=places)return r.role+' 자리 '+places+'개가 모두 사용 중'
+  if(here&&Runs.busy(b,undefined,host)>=here)return '이 프로젝트의 동시 실행 수 '+here+'개가 찼음'
 }
 // One dispatcher serves one project. It acts when it is told that something changed and is
 // otherwise still: it keeps no list of its own and works everything out from the database.
@@ -72,7 +82,7 @@ export class Dispatcher{
     this.#named=new Set();this.#all=false
     try{await this.#look(all?null:named)}catch(err){this.#all=true;throw err}
     if(all)this.#looked=this.now()
-    for(const step of [()=>this.get('automatic')&&this.#schedules(),()=>this.#settle(),()=>this.#remind(),()=>this.#tell(),()=>this.#fill(),()=>this.#tidy(named,all)]){
+    for(const step of [()=>this.#commands(),()=>this.get('automatic')&&this.#schedules(),()=>this.#settle(),()=>this.#remind(),()=>this.#tell(),()=>this.#fill(),()=>this.#tidy(named,all)]){
       if(this.stopped)return
       await step()
     }
@@ -89,15 +99,22 @@ export class Dispatcher{
 
   async #schedules(){
     if(!this.board.read(me,b=>b.db.get('SELECT 1 x FROM schedules WHERE enabled=1 AND next_at<=? LIMIT 1',b.now)))return
-    for(const job of this.tx(b=>Plans.due(b,{host:this.host})))if(job.job!=='task'){
+    for(const job of this.tx(b=>Plans.due(b,{host:this.host})))if(job.job==='command'){
+      const {reason,...s}=await this.script({board:this.board,schedule:job,executor:job.executor}).catch(err=>({reason:err.message}))
+      this.tx(b=>s.pid?Plans.commandStarted(b,{...job,detail:{...s,host:this.host}}):Plans.jobDone(b,{...job,ok:false,note:reason}))
+    }else if(job.job!=='task'){
       let ok=false,note=''
       try{const r=await this.jobs?.[job.job]?.(this.board);ok=!!r&&r.ok!==false;note=ok?r.status||'':'손상된 백업이 있습니다. 백업 화면에서 확인하세요.'}catch(err){note=err.message}
-      this.tx(b=>{
-        Plans.jobDone(b,{...job,ok,note})
-        const key='schedule:'+job.schedule
-        if(ok)operations.withdraw.run(b,{key})
-        else b.ask({kind:'problem',title:(job.job==='backup'?'백업':'백업 검증')+'에 실패했습니다.',body:note,key})
-      })
+      this.tx(b=>Plans.jobDone(b,{...job,ok,note}))
+    }
+    this.#commands()
+  }
+  // Commands of schedules that still run. One that is gone would keep every later round from starting.
+  #commands(){
+    for(const o of this.board.read(me,Plans.openCommands)){
+      const {pid,timeout=0,host}=o.detail,until=o.at+(timeout+5)*MIN
+      if(this.now()<until&&(!pid||host!==this.host||living(pid)))this.#wake(until)
+      else this.tx(b=>Plans.commandLost(b,o))
     }
   }
   // A problem is over when its cause is. Nobody has to put away what has settled itself.
@@ -134,22 +151,18 @@ export class Dispatcher{
       AND NOT EXISTS(SELECT 1 FROM links l JOIN items p ON p.id=l.to_id WHERE l.kind='needs' AND l.from_id IN (i.id,i.group_id) AND p.status<>'done') ORDER BY i.priority DESC,i.number`,this.get('mode')):[]
     return [...asked,...waits,...auto]
   }
-  // The limits of the role and of this project. Asked again in the transaction that takes a place.
-  #noRoom(b,r,fast){
-    const limit=limitsOf(this.board.settings,r.role,{fast}),here=this.get('limitHere')
-    if(Runs.busy(b,r.role,this.host)>=(r.request==='extra'?limit.total:limit.auto))return r.role+' 자리 '+limit.auto+'개가 모두 사용 중'
-    if(here&&Runs.busy(b,undefined,this.host)>=here)return '이 프로젝트의 동시 실행 수 '+here+'개가 찼음'
-  }
+  // Asked again in the transaction that takes a place.
+  #noRoom(b,r,fast){return noRoom(b,r,this.host,fast)}
   // Why a task cannot go now, or how it would go. The preview asks the same, and wants to know the
   // model even when there is no place.
   async plan(r,{look=false}={}){
     const b=this.board.context(me),own=Runs.ownerOf(b,r.id)
     const stop=(kind,text,until)=>({stop:kind,text,until})
-    const stops=blockers(b,r,{auto:true})
+    const stops=blockers(b,r)
     if(stops.length)return stop('blocked',stops.map(s=>s.text).join(', '))
     if(r.status==='active'||own&&(own.host!==this.host||!['auto','now'].includes(own.origin)))return stop('owned','담당이 있음')
-    const x=this.get('executors')[r.role]
-    if(!x)return stop('executor','이 PC에 '+r.role+' 역할의 실행 방법이 없음')
+    const none=unassigned(b,r,{own:!!own}),x=this.get('executors')[r.role]
+    if(none)return stop(none.kind,none.text)
     if(r.needs_screen){
       const s=screenOpen(this.board.settings,this.now())
       if(!s.allowed)return stop('screen',s.text,s.until)
@@ -157,8 +170,8 @@ export class Dispatcher{
     // What the person asks for after a failure is tried at once.
     const back=this.#failed.get(r.role)
     if(back?.until>this.now()&&!(r.request&&r.requested_at>back.at))return stop('failed','실행 요청 실패 뒤 다시 시도할 때까지',back.until)
-    const hurry=this.get('accelerate'),none=!look&&this.#noRoom(b,r,hurry)
-    if(none)return stop('full',none)
+    const hurry=this.get('accelerate'),taken=!look&&this.#noRoom(b,r,hurry)
+    if(taken)return stop('full',taken)
     let choice={},fast=false
     if(x.use==='ai'){
       const goes=own?.session&&own.model,policy=x.policy||this.get('policy'),models=x.models?.length?x.models:this.get('models'),quotas=this.get('quotas')
@@ -394,7 +407,7 @@ export class Dispatcher{
   }
   #script(run,{pid,timeout}){
     // It stops itself when its time is over, so a later process of that number is another one.
-    if(!(this.now()-run.started_at>(timeout+5)*MIN))try{process.kill(pid,0);return}catch(err){if(err.code==='EPERM')return}
+    if(!(this.now()-run.started_at>(timeout+5)*MIN)&&living(pid))return
     if(this.board.open().get('SELECT ended_at FROM runs WHERE id=?',run.id)?.ended_at)return
     // It ended without a word. Whether it did its work is not known, so it is not run again.
     this.tx(b=>{

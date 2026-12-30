@@ -9,7 +9,7 @@ function questionCard(q,{inCard}={}){
     h('div.meta',{},icon(q.kind==='problem'?'alert':'question'),h('span.word',{},open?q.kind==='problem'?'문제 해결 필요':q.required?'답변을 기다리는 작업이 있음':'질문':q.status==='answered'?'답변함':'거둔 질문'),h('span',{},who(q.asked_by)),time(q.asked_at)),
     h('h3',{},q.title),!inCard&&q.item&&h('button.inline.of',{type:'button',onclick:()=>go({view:'card',item:q.item})},'#'+q.item+' '+q.item_title),
     q.body&&prose(q.body),q.files.map(f=>fileRow(f)),
-    open&&!inCard&&q.key?.startsWith('closed:')&&h('div.actions',{},releaseButton(q.item)),
+    open&&!inCard&&q.key?.startsWith('closed:')&&h('div.actions',{},releaseButton({number:q.item})),
     open&&q.cut?h('div.actions',{},small('내용이 길어 일부만 보입니다.'),h('span.push'),button('전체 내용을 보고 답변',()=>go({view:'asks',question:q.number}))):
     open?h('form.answer',{onsubmit:e=>{e.preventDefault();send()}},
       q.choices.length>0&&h('div.choices',{role:'radiogroup','aria-label':'선택지'},q.choices.map((c,i)=>h('label.choice'+(q.recommend===i+1?'.rec':''),{},h('input',{type:'radio',name:key,checked:d.choice===i+1,onchange:()=>set({choice:i+1})}),h('span',{},c,q.recommend===i+1&&h('span.recword',{},icon('star'),'추천'),q.recommend===i+1&&q.why&&small(q.why))))),
@@ -82,16 +82,18 @@ pages.queue={
   },
   touches:loud,
   draw(d,r){
-    const u=uses(),st=d?.status,seat=st?.roles||[]
+    const u=uses(),st=d?.status,seat=st?.roles||[],to=(key,label)=>h('button.inline',{type:'button',onclick:()=>go({view:'settings',key})},label)
     const plain=x=>{
       const s=seat.find(y=>y.role===x.role)
-      return !u.automatic?'자동 배정이 꺼져 있음':u.paused&&!x.request?'자동 배정이 멈춰 있음':s&&!s.ready?'역할의 실행 방법을 정해야 함':s&&s.busy>=(x.request==='extra'?s.total:s.auto)?'빈자리를 기다림':'시작할 수 있음'
+      return x.run&&!['auto','now'].includes(x.origin)?'맡은 담당이 있음':!u.automatic?'자동 배정이 꺼져 있음':u.paused&&!x.request?'자동 배정이 멈춰 있음':s?.full[x.request==='extra'?'extra':'auto']||'시작할 수 있음'
     }
     return [h('div.toolbar',{},u.automatic?[pauseButton(),h('label.inlinefield',{},small('속도'),speedPick()),check('자리 비움',u.away,v=>act('settings.set',{key:'away',value:v},{id:'away'}))]:[small('이 PC에서 자동 배정이 꺼져 있습니다.'),button('설정 열기',()=>go({view:'settings',key:'automatic'}))]),
       u.automatic&&u.paused&&h('p.notewarn',{},icon('pause'),'새 자동 배정을 멈췄습니다. 직접 재개할 때까지 유지됩니다.'),
-      seat.length>0&&h('div.seats',{},seat.map(s=>h('div.seat',{},h('b',{},s.role),small(s.ready?'실행 '+s.busy+' / '+s.auto+(s.total>s.auto?' (최대 '+s.total+')':'')+(s.waiting?', 대기 '+s.waiting:''):'실행 방법을 정하지 않음')))),
+      seat.length>0&&h('p.note',{},st.limitHere?'프로젝트 전체 실행 '+st.busy+' / '+st.limitHere+'. 모든 역할의 자동 배정과 지금 실행을 합한 수입니다.':'프로젝트 전체의 제한은 없습니다.',' 이 PC에서는 모든 프로젝트를 합해 '+st.limit+'개까지 실행합니다. ',to('limitHere','프로젝트 수 설정'),to('limit','PC 전체 수 설정')),
+      seat.length>0&&h('div.seats',{},seat.map(s=>h('div.seat',{key:'seat:'+s.role},h('b',{},s.role),small(s.ready?'실행 '+s.busy+' / '+s.auto+(s.max!==null&&s.max!==s.auto?' · 설정 최대 '+s.max:'')+(s.waiting?', 대기 '+s.waiting:''):'실행 방법을 정하지 않음'),
+        s.ready&&s.why.length>0&&[small(limitText(st,s)),h('div',{},s.why.map(w=>to(w.key,w.key==='executors'?'폴더 설정':'속도별 수 설정')))]))),
       d&&[section('q-active','실행 중',d.active.length,d.active.length?rows(d.active):h('p.empty',{},'실행 중인 작업이 없습니다.')),
-        section('q-next','시작할 순서',d.total,d.items.length?rows(d.items.map(x=>({...x,waits:x.waits?.length?x.waits:[{kind:x.role?'idle':'role',text:x.role?plain(x):'맡을 역할을 정해야 함'}]}))):h('p.empty',{},'자동으로 실행할 작업이 없습니다. 카드의 실행 조건에서 자동 배정을 고릅니다.')),
+        section('q-next','시작할 순서',d.total,d.items.length?rows(d.items.map(x=>({...x,waits:x.waits?.length||x.unassigned?x.waits:[{kind:'idle',text:plain(x)}]}))):h('p.empty',{},'자동으로 실행할 작업이 없습니다. 카드의 실행 조건에서 자동 배정을 고릅니다.')),
         pager(r.at||0,d.items.length,d.total,at=>go({view:'queue',at},{replace:true}))],
       fold('folders','작업 폴더 확인',()=>[small('저장하지 않은 변경이 있는지 지금 한 번 확인합니다.'),button('확인',()=>act('folders',{},{id:'folders'}).then(x=>{if(x&&P){P.checked=x;draw()}}),{busy:busy('folders')}),
         P.checked?.map(f=>h('div',{},f.role&&role(f.role),' ',f.folder,small(f.dirty===null?' 확인하지 못함':f.dirty?' 저장하지 않은 변경 '+f.count+'개':' 변경 없음')))])]
@@ -100,10 +102,15 @@ pages.queue={
 
 const days=['일','월','화','수','목','금','토']
 const ruleText=r=>r.at?when(r.at):r.every?(r.every%1440?r.every%60?r.every+'분':r.every/60+'시간':r.every/1440+'일')+'마다':r.date?'매달 '+r.date+'일 '+r.time:(r.days?r.days.map(d=>days[d]).join(', ')+'요일 ':'매일 ')+r.time
-const missedNames={skip:'건너뛰기',latest:'최근 1회 실행',all:'모두 실행',ask:'확인 후 실행'},jobNames={task:'작업',backup:'백업',verify:'백업 검증'}
+const missedNames={skip:'건너뛰기',latest:'최근 1회 실행',all:'모두 실행',ask:'확인 후 실행'},jobNames={task:'작업',backup:'백업',verify:'백업 검증',command:'명령'}
 const lastWords={started:'시작함',done:'완료',failed:'실패',skipped:'건너뜀',ask:'확인 필요'}
+const took=ms=>ms<1000?'1초 미만':ms<60000?Math.floor(ms/1000)+'초':span(ms)
+// How the last round went. The work of a task is told on its card, so here only that it began.
+const lastRun=({job,last:l})=>h('span',{},'지난번 '+when(l.at)+' '+(job==='command'&&l.status==='started'?'실행 중':lastWords[l.status])+(l.ended_at&&l.status!=='skipped'?', '+took(l.ended_at-l.at)+' 걸림':''))
+// Those a command may run as: the rules are those of the operation.
+const commandRoles=()=>Object.entries(setting('executors')||{}).filter(([,x])=>x.use==='script'&&!['new','fixed'].includes(x.folder)).map(([r])=>r)
 const scheduleRow=s=>h('div.line'+(s.asks?'.need':'')+(s.enabled?'':'.closed'),{key:'plan:'+s.id,role:'listitem'},h('div.rowbar',{},h('button.row',{type:'button','data-nav':true,onclick:()=>go({view:'schedules',id:s.id})},h('span.glyph'+(s.asks?'.need':''),{},icon(s.asks?'alert':'calendar')),
-  h('span.main',{},h('span.title',{},s.name),h('span.meta',{},s.asks?h('span.word',{},'놓친 예약 '+s.asks+'회'):!s.enabled&&h('span.word',{},'꺼짐'),h('span',{},ruleText(s.rule)),s.last&&h('span',{},'지난번 '+lastWords[s.last.status]))),s.next_at&&h('time',{},when(s.next_at)))))
+  h('span.main',{},h('span.title',{},s.name),h('span.meta',{},s.asks?h('span.word',{},'놓친 예약 '+s.asks+'회'):!s.enabled&&h('span.word',{},'꺼짐'),h('span',{},ruleText(s.rule)),s.last&&lastRun(s))),s.next_at&&h('time',{},when(s.next_at)))))
 pages.schedules={
   title:()=>'예약',
   async load(r,p){const [list]=await Promise.all([call('schedules',{limit:200},p),loadGroups(p)]);return list},
@@ -123,19 +130,21 @@ function scheduleForm(s){
   const v=written(k,first),set=x=>{write(k,{...v,...x},first);draw()},text=(f,label,rest={})=>h(rest.area?'textarea':'input',{type:rest.area?undefined:'text',key:'f:'+k+f,'aria-label':label,value:v[f],oninput:e=>set({[f]:e.currentTarget.value}),...rest,area:undefined})
   const save=()=>{
     const next={at:{at:v.at},every:{every:+v.every},time:{time:v.time,...(v.days.length?{days:[...v.days].sort()}:{})},date:{time:v.time,date:+v.date}}[v.type],changed=!s||JSON.stringify(next)!==JSON.stringify(s.rule)
-    act('schedule.save',{...(s?{id:s.id}:{}),name:v.name||v.title||jobNames[v.job]||'예약',job:v.job==='item'?'task':v.job,...(v.job==='item'?{item:v.item}:v.job==='task'?{template:{...s?.template,title:v.title,body:v.body,role:v.role||null}}:{}),...(changed?{rule:next}:{}),missed:v.missed},{at:k,clear:k,done:r=>'예약했습니다.'+(r.next_at?' 다음 실행은 '+when(r.next_at)+'입니다.':'')}).then(r=>{if(r&&P)go({view:'schedules'},{replace:true})})
+    act('schedule.save',{...(s?{id:s.id}:{}),name:v.name||(v.job==='command'?v.role:v.title)||jobNames[v.job]||'예약',job:v.job==='item'?'task':v.job,...(v.job==='item'?{item:v.item}:v.job==='command'?{template:{role:v.role||null}}:v.job==='task'?{template:{...s?.template,title:v.title,body:v.body,role:v.role||null}}:{}),...(changed?{rule:next}:{}),missed:v.missed},{at:k,clear:k,done:r=>'예약했습니다.'+(r.next_at?' 다음 실행은 '+when(r.next_at)+'입니다.':'')}).then(r=>{if(r&&P)go({view:'schedules'},{replace:true})})
   }
   return h('form.box',{key:k,onsubmit:e=>{e.preventDefault();save()}},h('strong',{},s?s.name:'새 예약'),
     s?.asks>0&&h('div.why.need',{},h('strong',{},'실행하지 못한 회차가 '+s.asks+'회 있습니다'),h('div.rows',{},(s.asked||[]).map(at=>h('div.actions',{key:'due'+at},small(when(at)),h('span.push'),button('건너뛰기',()=>act('schedule.missed',{id:s.id,due_at:at,run:false},{id:k+at,done:'건너뛰었습니다.'})),button('실행',()=>act('schedule.missed',{id:s.id,due_at:at,run:true},{id:k+at,done:'실행을 시작합니다.'}))))),h('div.actions',{},button('모두 건너뛰기',()=>act('schedule.missed',{id:s.id,run:false},{id:k+'m',done:'건너뛰었습니다.'})),button('모두 실행',()=>act('schedule.missed',{id:s.id,run:true},{id:k+'m',done:'실행을 시작합니다. 필요한 승인은 그대로 받습니다.'}),{kind:'primary',busy:busy(k+'m')}))),
-    line('할 일',pick('할 일',{task:'새 작업 만들기',item:'있는 작업 실행',backup:'백업',verify:'백업 검증'},v.job,x=>set({job:x}),{disabled:!!s?.item})),
+    line('할 일',pick('할 일',{task:'새 작업 만들기',item:'있는 작업 실행',command:'명령만 실행',backup:'백업',verify:'백업 검증'},v.job,x=>set({job:x,...(x==='command'?{role:commandRoles().includes(v.role)?v.role:'',missed:v.missed==='skip'?'skip':'latest'}:{})}),{disabled:!!s?.item})),
     v.job==='task'&&[line('작업 제목',text('title','작업 제목',{maxlength:200})),line('설명',text('body','작업 설명',{area:true,rows:2})),roles().length>0&&line('역할',pick('역할',[['','정하지 않음'],...roles().map(r=>[r,r])],v.role,x=>set({role:x})))],
+    v.job==='command'&&line('역할',pick('역할',[['','고르세요'],...commandRoles().map(r=>[r,r])],v.role,x=>set({role:x})),small(commandRoles().length?'작업을 만들지 않고 이 역할에 정한 명령을 실행합니다.':'실행 환경 설정에서 실행 방법이 스크립트인 역할을 먼저 만드세요.')),
     v.job==='item'&&line('작업 번호',text('item','작업 번호',{placeholder:'#번호',readonly:!!s?.item})),
     line('이름',text('name','예약 이름',{placeholder:'비우면 제목을 씁니다',maxlength:120})),
     line('언제',pick('반복',{at:'한 번',time:'매일이나 요일마다',date:'매달',every:'일정한 간격'},v.type,x=>set({type:x}))),
     line('',v.type==='at'?h('input',{type:'datetime-local','aria-label':'시각',value:v.at,oninput:e=>set({at:e.currentTarget.value})}):v.type==='every'?h('div.pair',{},h('input',{type:'number',min:5,'aria-label':'간격(분)',value:v.every,oninput:e=>set({every:e.currentTarget.value})}),'분마다'):
       h('div.pair',{},v.type==='date'&&[h('input',{type:'number',min:1,max:31,'aria-label':'날짜',value:v.date,oninput:e=>set({date:e.currentTarget.value})}),'일'],h('input',{type:'time','aria-label':'시각',value:v.time,oninput:e=>set({time:e.currentTarget.value})}))),
     v.type==='time'&&line('요일',h('div.checks',{},[1,2,3,4,5,6,0].map(n=>check(days[n],v.days.includes(n),on=>set({days:on?[...v.days,n]:v.days.filter(x=>x!==n)}))),small('고르지 않으면 매일'))),
-    line('놓쳤을 때',pick('놓친 회차',missedNames,v.missed,x=>set({missed:x}))),
+    line('놓쳤을 때',pick('놓친 회차',v.job==='command'?{skip:missedNames.skip,latest:missedNames.latest}:missedNames,v.missed,x=>set({missed:x}))),
+    s?.last?.note&&['failed','skipped'].includes(s.last.status)&&line('지난 결과',small(s.last.note)),
     problem(k),h('div.actions',{},s&&(s.enabled?button('끄기',()=>act('schedule.stop',{id:s.id},{id:k,done:'예약을 껐습니다. 만든 작업은 남습니다.'})):button('켜기',()=>act('schedule.save',{id:s.id,enabled:true},{id:k,done:'다음 회차부터 실행합니다.'}))),h('span.push'),button('닫기',()=>go({view:'schedules'},{replace:true})),h('button.btn.primary',{type:'submit',disabled:busy(k)},'저장')))
 }
 

@@ -55,7 +55,7 @@ function recoverPart(all){
       c.status==='same'?small('백업의 내용이 지금과 같습니다.'):c.status==='missing'?[h('p',{},'지금은 없는 작업입니다. 백업에는 '+statusNames[c.item.status]+' 상태로 있습니다.'),c.item.body&&prose(c.item.body),small('끝나지 않은 작업은 보류로 돌아와 저절로 시작하지 않습니다.'),h('div.actions',{},button('되살리기',()=>run({}),{kind:'primary',busy:busy('recover')}))]:
         [small('고르지 않은 항목은 지금 값을 유지합니다.'),c.fields.map(f=>h('div.compare',{key:'cmp:'+f.field},check(fieldNames[f.field]||f.field,take.includes(f.field),flip(f.field)),h('div.sides',{},h('div',{},h('b',{},'지금'),h('div.sideText',{},fieldText(f.field,f.current))),h('div',{},h('b',{},'백업'),h('div.sideText',{},fieldText(f.field,f.backup)))))),
           c.missing.map(m=>h('div.compare',{key:'cmp:'+m.part},check('없어진 '+(partNames[m.part]||m.label)+' '+m.count+'개 되살리기',take.includes(m.part),flip(m.part)))),
-          c.state.some(s=>s.field==='status')&&small('상태는 되돌리지 않습니다. 백업에서는 '+statusNames[c.state.find(s=>s.field==='status').backup]+'였습니다.'),
+          c.state.some(s=>s.field==='status')&&small('상태는 되돌리지 않습니다. 백업에서는 '+statusNames[c.state.find(s=>s.field==='status').backup]+' 상태였습니다.'),
           h('div.actions',{},button('고른 항목 되돌리기',()=>run({take}),{kind:'primary',busy:!take.length||busy('recover')}))])]
 }
 function standalonePart(all){

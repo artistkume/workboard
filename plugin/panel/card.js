@@ -12,7 +12,7 @@ pages.card={
   touches:(c,{x})=>c.items.includes(x.number)||c.kinds.includes('setting')||[...x.links.map(l=>l.number),...x.waits.map(w=>w.item),x.group?.number].some(n=>n&&c.items.includes(n)),
   draw(d,r){
     if(!d)return null
-    const x={...d.x,run_status:d.x.runs.find(q=>!q.ended_at)?.status},group=x.type==='group',end=closed(x),n=x.number,s=standing(x),run=x.runs.find(q=>!q.ended_at)
+    const run=d.x.runs.find(q=>!q.ended_at),x={...d.x,run_status:run?.status,executor:run?.executor,origin:run?.origin,session:run?.session,model:run?.model},group=x.type==='group',end=closed(x),n=x.number,s=standing(x)
     const open=x.questions.filter(q=>q.status==='open'),asks=x.asked.filter(a=>['pending','held'].includes(a.status))
     const past=[...x.questions.filter(q=>q.status!=='open'),...x.asked.filter(a=>!['pending','held'].includes(a.status))]
     return h('article.card',{},
@@ -43,10 +43,11 @@ pages.card={
       P.form?.item===n&&P.form.kind==='template'&&templateForm(x))
   }
 }
-const sessionButton=(x,q)=>q.session&&button('담당 세션 열기',()=>act('session.open',{item:x.number},{id:'session',done:r=>r?.message||'담당 세션을 열었습니다.'}),{ico:'open',busy:busy('session')})
+const sessionButton=(x,q)=>{const [show,showing]=openSession(x);return hasChat(q)&&button('담당 세션 열기',show,{ico:'open',busy:showing})}
 const model=q=>[q.model?.split('/').at(-1)||who(q.executor),q.effort].filter(Boolean).join(' ')
-const holder=(x,q)=>h('div.holder',{},h('span',{},h('b',{},'담당 '),model(q),q.status==='waiting'?' (자리를 비우고 기다림)':''),sessionButton(x,q),q.reason&&small(q.reason),releaseButton(x.number))
-const releaseButton=n=>sure('release:'+n,'담당 해제','담당이 이어갈 수 없을 때만 풉니다. 기록은 남고 작업은 보류됩니다.',()=>act('assign.release',{item:n},{id:'release',done:'담당을 풀고 보류했습니다. 재개하면 새 담당이 맡을 수 있습니다.'}))
+const holder=(x,q)=>h('div.holder',{},h('span',{},h('b',{},'담당 '),model(q),q.status==='waiting'?' (자리를 비우고 기다림)':''),sessionButton(x,q),q.reason&&small(q.reason),releaseButton(x),
+  worker(x)==='내가'&&startable(x)&&small('내가 맡은 동안에는 AI 채팅이 열리지 않습니다. 역할에 정한 AI나 스크립트에 맡기려면 담당을 해제한 뒤 지금 실행을 누르세요.'))
+const releaseButton=x=>sure('release:'+x.number,'담당 해제',(worker(x)==='내가'?'':'담당이 이어갈 수 없을 때만 풉니다. ')+'기록은 남고 작업은 보류됩니다.',()=>act('assign.release',{item:x.number},{id:'release',done:'담당을 풀고 보류했습니다. 재개하면 새 담당이 맡을 수 있습니다.'}))
 const outcomes={done:'완료',failed:'실패',lost:'세션이 사라짐',canceled:'취소',stopped:'중단',handed_over:'인계',returned:'담당 해제'}
 const runRow=(x,q)=>h('div.record',{},h('div.meta',{},h('b',{},model(q)),q.role&&role(q.role),h('span',{},{auto:'자동 배정',now:'지금 실행',manual:'직접',external:'외부'}[q.origin]||q.origin),q.ended_at&&h('span',{},outcomes[q.outcome]||q.outcome||'끝남')),
   small(when(q.started_at)+(q.ended_at?' ~ '+when(q.ended_at)+', '+span(q.ended_at-q.started_at):' 부터')),q.reason&&small(q.reason),q.folder&&small(q.folder),!q.ended_at&&sessionButton(x,q))
@@ -58,11 +59,11 @@ function longField(x,field,end){
   if(!editing)return h('div.words',{key:'words:'+field},h('div.parthead',{},h('h3',{},label),h('span.push'),!end&&tool(label+' 수정','edit',()=>{P.writing=key;P.reach={focus:'f:'+key};draw()})),x[field]?prose(x[field]):small(end?'적지 않았습니다.':'아직 적지 않았습니다.'))
   const d=P.drafts[key],shut=()=>{forget(key);P.writing=null;draw()}
   const save=()=>{
-    const v=written(key,x[field])
+    const p=P,v=written(key,x[field])
     act('edit',{item:x.number,set:{[field]:v},base:{[field]:d?d.base:x[field]}},{id,at:key}).then(r=>{
-      if(!r||!P)return
-      if(r.status==='conflict')clash(x.number,field,r.conflicts[field],v)
-      else{forget(key);P.writing=null;say('저장했습니다.')}
+      if(!r)return
+      if(r.status==='conflict')clash(x.number,field,r.conflicts[field],v,p)
+      else{forget(key,p);if(p.writing===key)p.writing=null;say('저장했습니다.',{p})}
       draw()
     })
   }
@@ -76,7 +77,7 @@ const dueField=x=>h('input',{type:'datetime-local','aria-label':'기한',value:d
 function basics(x,end){
   const group=x.type==='group',kinds=setting(group?'categories':'kinds')||[]
   return [
-    line('우선순위',priorityPick(x)),!group&&!end&&(roles().length>0||x.role)&&line('역할',rolePick(x)),
+    line('우선순위',priorityPick(x)),!group&&!end&&(roles().length>0||x.role||roleMissing(x))&&line('역할',rolePick(x)),
     (kinds.length>0||x.category)&&line(group?'유형':'종류',pick(group?'과제 유형':'작업 종류',[['','정하지 않음'],...kinds.map(k=>[k,k])],x.category,v=>change(x,'category',v||null,x.category))),
     !group&&line('과제',pick('소속 과제',groupChoices(x.group),x.group?.number,v=>change(x,'group',v?+v:null,x.group?.number??null))),
     end?x.due_at&&line('기한',when(x.due_at)):line('기한',dueField(x)),
@@ -176,7 +177,7 @@ const eventText=e=>{
     default:return e.text||{'run.attached':'담당 세션 연결','run.nudged':'담당에게 이어서 하도록 알림','resume.asked':'재개 요청','question.arranged':'질문 정리'}[e.kind]||e.kind
   }
 }
-const who=a=>a==='user'?'나':a==='automation'?'작업판':String(a).replace(/^ai:.{9,}$/,'AI 세션').replace(/^external:/,'외부 ')
+const who=a=>a==='user'?'나':a==='automation'?'작업판':a==='script'?'스크립트':String(a).replace(/^ai:.{9,}$/,'AI 세션').replace(/^external:/,'외부 ')
 const short=v=>v===null||v===''||v===undefined?'없음':typeof v==='object'?JSON.stringify(v):String(v)
 function eventRow(given){
   // Long words come shortened. The whole of one entry is read when it is asked for.

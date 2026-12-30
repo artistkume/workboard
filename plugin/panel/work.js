@@ -9,11 +9,13 @@ async function loadGroups(p){p.groups=(await call('list',{type:'group',open:true
 // What a card is doing in one word and, when it stands still, why. need marks what only the
 // person can move on. An ordinary wait is never marked.
 const byPerson=(w,x)=>['question','approval','role'].includes(w.kind)||w.kind==='needs'&&/취소/.test(w.text)||w.kind==='held'&&x.resume_on==='manual'
+// Who holds a card, told from the run that is open for it. A chat the person opened is an AI too.
+const worker=x=>!x.executor?'':x.origin==='external'?'외부':x.executor==='script'?'스크립트':x.session||x.model||x.executor==='orca'||x.executor.startsWith('ai:')?'AI':x.executor==='user'?'내가':x.executor
 function standing(x){
-  const waits=x.waits||[],need=!closed(x)&&waits.some(w=>byPerson(w,x))
+  const waits=[...x.waits||[],x.unassigned].filter(Boolean),need=!closed(x)&&waits.some(w=>byPerson(w,x))
   if(x.status==='done')return {ico:'done',word:'완료',need:false,why:x.ack&&!x.acked_at?'결과 확인 전':''}
   if(x.status==='canceled')return {ico:'canceled',word:'취소',need:false,why:''}
-  if(x.status==='active')return {ico:'active',word:x.run_status==='starting'?'시작하는 중':'진행',need:false,why:''}
+  if(x.status==='active')return {ico:'active',word:[worker(x),x.run_status==='starting'?'시작하는 중':'진행'].filter(Boolean).join(' '),need:false,why:''}
   const reasons=[...new Set([x.status==='held'?x.hold_reason:'',...waits.filter(w=>!(w.kind==='held'&&w.text===x.hold_reason)).map(waitText)].filter(Boolean))]
   return {ico:need?'alert':x.status,word:statusNames[x.status],need,why:[x.request?'실행 요청됨':'',...reasons].filter(Boolean).join(' / ')}
 }
@@ -24,51 +26,75 @@ const waitLink=w=>{
   return to?h('button.inline',{type:'button',onclick:()=>go(to)},waitText(w)):h('span',{},waitText(w))
 }
 const clockOf=x=>x.status==='active'?time(x.run_at||x.started_at||x.updated_at,'span'):closed(x)?time(x.finished_at||x.updated_at):time(x.updated_at)
+// An AI that could not tell its session is written down as unnamed. There is no chat to open.
+const hasChat=x=>!!x.session&&x.session!=='unnamed'
+// What opens the chat that holds a card, and whether it is being opened.
+const openSession=x=>{const id='session:'+x.number;return [()=>act('session.open',{item:x.number},{id,done:'담당 세션을 열었습니다.'}),busy(id)]}
 const progress=(n,label='완료한 작업')=>h('span.progress',{},
   h('span.bar',{role:'progressbar','aria-label':label,'aria-valuemin':0,'aria-valuemax':n.total,'aria-valuenow':n.done},(()=>{const i=h('i');i.style.width=(n.total?100*n.done/n.total:0)+'%';return i})()),
   small(n.done+' / '+n.total+' 완료'+(n.active?', 진행 '+n.active:'')+(n.held?', 보류 '+n.held:'')+(n.canceled?', 취소 '+n.canceled:'')))
 
 function row(x,{chosen,inGroup}={}){
-  const s=standing(x),opened=P.ui.strip===x.number
+  const s=standing(x),[show,showing]=openSession(x),opened=P.ui.strip===x.number,title='edit:'+x.number+':title',editing=opened&&!closed(x)&&(!!P.drafts[title]||P.writing===title)
   return h('div.line'+(s.need?'.need':'')+(closed(x)?'.closed':''),{key:'row:'+x.number,role:'listitem'},
     h('div.rowbar',{},
       chosen&&h('input.choose',{type:'checkbox','aria-label':'#'+x.number+' 선택',checked:chosen.has(x.number),onchange:()=>{chosen.has(x.number)?chosen.delete(x.number):chosen.add(x.number);draw()}}),
-      h('button.row',{type:'button',key:'open:'+x.number,'data-nav':true,onclick:()=>go({view:'card',item:x.number})},
+      // A field cannot stand inside a button, so the row is no button while its title is written.
+      h(editing?'div.row.writing':'button.row',editing?{}:{type:'button',key:'open:'+x.number,'data-nav':true,onclick:()=>go({view:'card',item:x.number})},
         h('span.glyph.'+x.status,{},icon(x.type==='group'&&!closed(x)&&!s.need?'group':s.ico)),
         h('span.main',{},
-          h('span.title',{},h('span.num',{},'#'+x.number),' '+x.title),
+          editing?titleField(x,true):h('span.title',{},h('span.num',{},'#'+x.number),' '+x.title),
           h('span.meta',{},h('span.word',{},s.word),
             x.priority?h('span',{},priorityNames[x.priority]):null,
             s.why&&h('span.why',{},s.why),
             x.role&&role(x.role),
             x.due_at&&!closed(x)&&h('span'+(x.due_at<Date.now()?'.late':''),{},(x.due_at<Date.now()?'기한 지남 ':'기한 ')+day(x.due_at)),
             x.group_number&&!inGroup&&h('span.of',{},x.group_title),
-            x.status==='active'&&uses().ai&&x.model&&h('span.model',{},x.model.split('/').at(-1)),
+            x.status==='active'&&x.model&&h('span.model',{},x.model.split('/').at(-1)),
             x.mode==='board'&&x.source&&h('span',{},x.source)),
           x.progress&&progress(x.progress)),
-        clockOf(x)),
-      tool('#'+x.number+' 빠른 수정','more',()=>{P.ui.strip=opened?undefined:x.number;draw()},{'aria-expanded':String(opened),key:'more:'+x.number})),
+        !editing&&clockOf(x)),
+      opened&&!closed(x)&&!editing&&tool('#'+x.number+' 제목 수정','edit',()=>{P.writing=title;P.reach={focus:'f:'+title,near:part()};draw()},{key:'retitle:'+x.number}),
+      hasChat(x)&&tool('#'+x.number+' 담당 세션 열기','open',show,{title:'담당 세션 열기',key:'session:'+x.number,'aria-disabled':showing?'true':undefined}),
+      tool('#'+x.number+' 빠른 수정','down',()=>{P.ui.strip=opened?undefined:x.number;if(P.writing?.endsWith(':title'))P.writing=null;draw()},{title:opened?'접기':'펼치기','aria-expanded':String(opened),key:'more:'+x.number})),
     opened&&h('div.strip',{},
-      !closed(x)&&titleField(x),
       h('div.pair',{},priorityPick(x),!closed(x)&&x.type==='task'&&rolePick(x)),
       actions(x)))
 }
 const rows=(list,opt)=>h('div.rows',{role:'list'},list.map(x=>row(x,opt)))
 
 // Simple fields are saved as soon as they are chosen, each with the value it was changed from.
-const change=(x,field,v,base,extra={})=>act('edit',{item:x.number,set:{[field]:v},base:{[field]:base}},{id:'edit:'+x.number+':'+field,at:'edit:'+x.number,...extra}).then(r=>{
-  if(r?.status!=='conflict')return
-  clash(x.number,field,r.conflicts[field],v);draw()
+const change=(x,field,v,base,extra={},p=P)=>act('edit',{item:x.number,set:{[field]:v},base:{[field]:base}},{id:'edit:'+x.number+':'+field,at:'edit:'+x.number,...extra}).then(r=>{
+  if(r?.status==='conflict'){clash(x.number,field,r.conflicts[field],v,p);draw()}
+  return r
 })
 const priorityPick=x=>pick('우선순위',[[2,priorityNames[2]],[1,priorityNames[1]],[0,priorityNames[0]],[-1,priorityNames[-1]],[-2,priorityNames[-2]]],x.priority,v=>change(x,'priority',+v,x.priority))
-const rolePick=x=>roles().length||x.role?pick('맡을 역할',[['','역할 없음'],...roles().map(r=>[r,r])],x.role,v=>change(x,'role',v||null,x.role)):null
-function titleField(x){
-  const key='edit:'+x.number+':title',save=()=>{
-    const d=P.drafts[key]
-    if(!d)return
-    change({number:x.number},'title',d.v,d.base,{at:key}).then(()=>{if(!P?.err[key]&&!P?.drafts['clash:'+x.number+':title'])forget(key)}).then(draw)
+// A request to run that was refused for want of a role is told here, where the role is chosen.
+const roleMissing=x=>!x.role&&P.form?.item===x.number&&P.form.kind==='run'&&P.err['role:'+x.number]
+function rolePick(x){
+  const key='role:'+x.number,missing=roleMissing(x),id='role-problem-'+x.number
+  return [roles().length||x.role?pick('맡을 역할',[['',missing?'역할 선택':'역할 없음'],...roles().map(r=>[r,r])],x.role,v=>{delete P.err[key];change(x,'role',v||null,x.role)},{key,...(missing?{'aria-invalid':'true','aria-describedby':id}:{})}):
+      missing&&button('역할 설정 열기',()=>go({view:'settings',key:'roles'}),{key,'aria-describedby':id}),
+    missing&&h('p.problem',{role:'alert',id},icon('alert'),missing)]
+}
+// inPlace is for a row, where the title is a field only while it is written.
+function titleField(x,inPlace){
+  const key='edit:'+x.number+':title',id=key
+  const end=(p,focus)=>{forget(key,p);if(p.writing===key)p.writing=null;if(focus)p.reach={focus:'retitle:'+x.number,near:part()}}
+  const leave=inPlace&&(()=>{end(P,true);draw()})
+  const save=()=>{
+    const d=P.drafts[key],p=P
+    if(busy(id))return
+    if(!d)return leave&&leave()
+    change({number:x.number},'title',d.v,d.base,{at:key}).then(r=>{
+      if(!r||r.status==='conflict')return
+      const now=p.drafts[key]
+      // What was written while the title was being saved is the next change to it.
+      if(now&&now.v!==d.v){now.base=d.v.replace(/\s+/g,' ').trim();p.touched.add(key);keep(p)}
+      else end(p,inPlace&&p===P&&document.activeElement?.dataset.k==='f:'+key)
+    }).then(draw)
   }
-  return h('div.titlefield',{},input(key,'제목',{start:x.title,maxlength:200,onenter:save}),P.drafts[key]&&button('저장',save,{kind:'primary',busy:busy('edit:'+x.number+':title')}),problem(key))
+  return h('div.titlefield',{},input(key,'제목',{start:x.title,maxlength:200,onenter:save,onescape:leave,...(inPlace?{onfocus:()=>{P.writing=key}}:{})}),P.drafts[key]&&button('저장',save,{kind:'primary',busy:busy(id)}),leave&&tool('제목 수정 취소','x',leave),problem(key))
 }
 
 // A saved value in the words of the screen.
@@ -79,24 +105,26 @@ function fieldText(field,v){
   return field==='priority'?priorityNames[v]:field==='due_at'?when(v):field==='mode'?modeNames[v]||String(v):field==='status'?statusNames[v]:field==='group'?'#'+v:field==='completion'?completionNames[v]:typeof v==='object'?JSON.stringify(v):String(v)
 }
 // Two people changed the same words. Both stay readable until one is chosen.
-function clash(item,field,c,mine){write('clash:'+item+':'+field,{current:c.current??'',mine},null)}
+function clash(item,field,c,mine,p){write('clash:'+item+':'+field,{current:c.current??'',mine},null,p)}
 function clashView(x,field){
-  const key='clash:'+x.number+':'+field,c=P.drafts[key]?.v,own='edit:'+x.number+':'+field
+  const key='clash:'+x.number+':'+field,c=P.drafts[key]?.v,own='edit:'+x.number+':'+field,p=P,settled=()=>{if(p.writing===own)p.writing=null}
   if(!c)return null
   const word=v=>fieldText(field,v)
   const compare=(a,b)=>{const other=new Set(word(b).split('\n'));return h('div.sideText',{},word(a).split('\n').map(t=>h(other.has(t)?'div':'div.differs',{},t||' ')))}
-  const settle=v=>act('edit',{item:x.number,set:{[field]:v},base:{[field]:c.current===''&&!['title','body','criteria'].includes(field)?null:c.current}},{id:own,clear:[key,own],done:'저장했습니다.'}).then(r=>{if(r?.status==='conflict'){clash(x.number,field,r.conflicts[field],v);draw()}})
+  const settle=v=>act('edit',{item:x.number,set:{[field]:v},base:{[field]:c.current===''&&!['title','body','criteria'].includes(field)?null:c.current}},{id:own,clear:[key,own],done:'저장했습니다.'}).then(r=>{if(r?.status==='conflict')clash(x.number,field,r.conflicts[field],v,p);else if(r)settled();draw()})
   return h('div.clash',{key,role:'alert'},h('strong',{},josa(fieldNames[field],'이','가')+' 그사이 바뀌었습니다'),small('아직 덮어쓰지 않았습니다. 남길 내용을 고르세요.'),
     h('div.sides',{},h('div',{},h('b',{},'지금 저장된 내용'),compare(c.current,c.mine)),h('div',{},h('b',{},'내가 쓴 내용'),compare(c.mine,c.current))),
-    h('div.actions',{},button('저장된 내용 사용',()=>{forget([key,own]);draw()}),
+    h('div.actions',{},button('저장된 내용 사용',()=>{forget([key,own]);settled();draw()}),
       ['body','criteria','title'].includes(field)&&button('직접 합치기',()=>{forget(key);P.drafts[own]={v:c.mine,base:c.current,at:Date.now()};P.touched.add(own);keep();draw()}),
       button('내 내용으로 저장',()=>settle(c.mine),{kind:'primary',busy:busy(own)})))
 }
 
+// Whether this PC may start the card for the person.
+const startable=x=>uses().automatic&&x.type==='task'&&!['board','external'].includes(x.mode_now||x.mode)
 // What may be done with a card now. Starting and stopping work are always their own buttons.
 function actions(x){
   const n=x.number,open=(kind)=>()=>{P.form=P.form?.item===n&&P.form.kind===kind?null:{item:n,kind};P.reach={focus:'form:'+n};draw()}
-  const auto=uses().automatic&&x.type==='task'&&!['board','external'].includes(x.mode_now||x.mode),id='do:'+n,b={busy:busy(id)}
+  const auto=startable(x),id='do:'+n,b={busy:busy(id)}
   const plain=(name,done,extra)=>()=>act(name,{item:n,...extra},{id,done})
   return h('div.does',{},h('div.actions',{},
     x.status==='waiting'&&x.type==='task'&&button('내가 시작',()=>act('start',{item:n},{id}).then(r=>r?.status==='blocked'?say('아직 시작할 수 없습니다: '+r.blockers.map(waitText).join(', '),{kind:'warn',link:r.blockers[0].approval||r.blockers[0].question?{view:'asks',approval:r.blockers[0].approval,question:r.blockers[0].question}:r.blockers[0].item?{view:'card',item:r.blockers[0].item}:undefined}):r?.status==='taken'?say('이미 다른 담당이 맡고 있습니다.',{kind:'warn'}):0),{ico:'play',...b}),
@@ -107,6 +135,7 @@ function actions(x){
     ['waiting','active'].includes(x.status)&&button('보류',open('hold'),{ico:'pause',...b}),
     !closed(x)&&button('취소',open('cancel'),b),
     closed(x)&&x.type==='task'&&button('다시 열기',open('reopen'),b)),
+    auto&&x.status==='waiting'&&!x.request&&h('div',{},h('div',{},small('내가 시작: AI를 열지 않고 내가 맡습니다.')),h('div',{},small('지금 실행: 역할에 정한 AI나 스크립트에 맡깁니다.'))),
     P.form?.item===n&&doForm(x,P.form.kind),problem('edit:'+n),
     ['priority','role','title'].map(f=>P.route.view!=='card'&&clashView(x,f)))
 }
@@ -114,9 +143,16 @@ const formWords={hold:['보류 사유','보류'],complete:['결과 요약','완�
 function doForm(x,kind){
   const n=x.number,key='form:'+n+':'+kind,[label,verb]=formWords[kind],id='do:'+n,shut=()=>{P.form=null;draw()}
   const until=written(key+':until','manual'),full=written(key+':full',setting('whenFull')||'next')
+  const needRole=near=>(err,text,p)=>{
+    if(err.code!=='no_role')return false
+    p.err['role:'+n]=text
+    if(p.route.view==='card')p.ui.folds.basic=true
+    if(p===P)p.reach={focus:'role:'+n,near}
+    return true
+  }
   const submit=()=>{
     const text=written(key),given={hold:{reason:text,until,...(until==='time'?{resume_at:written(key+':at')}:{})},complete:{summary:text},cancel:{reason:text},reopen:{reason:text},run:{full}}[kind]
-    act(kind,{item:n,...given},{id,at:key,clear:[key,key+':until',key+':at',key+':full'],done:r=>r.status==='blocked'?'':r.message||{hold:'보류했습니다.',complete:'완료했습니다.',cancel:'취소했습니다.',reopen:'다시 열었습니다.',run:'실행을 요청했습니다.'}[kind]}).then(r=>{
+    act(kind,{item:n,...given},{id,at:key,clear:[key,key+':until',key+':at',key+':full'],done:r=>r.status==='blocked'?'':r.message||{hold:'보류했습니다.',complete:'완료했습니다.',cancel:'취소했습니다.',reopen:'다시 열었습니다.',run:'실행을 요청했습니다.'}[kind],refused:kind==='run'&&needRole(part())}).then(r=>{
       if(!r)return
       if(r.status==='blocked')say('아직 실행할 수 없습니다: '+r.blockers.map(waitText).join(', '),{kind:'warn'})
       if(P?.form?.item===n)P.form=null
@@ -158,6 +194,14 @@ const toList=filter=>()=>{P.ui.list={filter,at:0};keep();go({view:'list'})}
 const askRow=(ico,word,x,to,title)=>h('div.line.need',{key:'ask:'+ico+(x.number??x.id),role:'listitem'},h('div.rowbar',{},h('button.row',{type:'button','data-nav':true,onclick:()=>go(to)},
   h('span.glyph.need',{},icon(ico)),h('span.main',{},h('span.title',{},title),h('span.meta',{},h('span.word',{},word),x.item&&!title.startsWith('#'+x.item+' ')&&h('span.of',{},'#'+x.item+' '+(x.item_title||'')))),time(x.asked_at||x.requested_at))))
 const approvalTitle=a=>a.point==='action'?a.action+(a.target?' → '+a.target:''):(a.item_title||'작업')+' '+pointNames[a.point]
+// Why a role runs fewer at once than its settings name. The board tells what limits it, the words are here.
+const limitWhy=s=>s.why.map(w=>w.key==='executors'?'지정 폴더가 '+w.folders+'개':'작업 속도 ‘'+speedNames[w.speed]+'’의 수가 '+w.count+'개').join('이고 ')+'여서 '+s.auto+'개까지 자동 배정합니다.'
+// All that decides the number, also what the role shares with others.
+const limitText=(st,s)=>{
+  const all=Math.min(st.limitHere??Infinity,st.limit)
+  return [s.why.length?limitWhy(s):s.auto+'개까지 자동 배정합니다.',Math.min(s.hurried,all)>s.auto&&'초기화 직전 자동 가속 때는 '+Math.min(s.hurried,all)+'개까지 늘어납니다.',
+    all<s.auto?(st.limitHere===all?'프로젝트의 모든 역할을':'이 PC의 모든 프로젝트를')+' 합해 '+all+'개까지만 실행합니다.':Math.min(s.total,all)>s.auto&&'지금 실행에서 추가하면 '+Math.min(s.total,all)+'개까지 실행합니다.'].filter(Boolean).join(' ')
+}
 const speedPick=()=>pick('작업 속도',speedNames,uses().speed,v=>act('settings.set',{key:'speed',value:v,here:P.settings.speed?.from!=='pc'},{id:'speed',done:'새 배정부터 적용합니다.'}))
 const pauseButton=()=>uses().paused?button('자동 배정 재개',()=>act('settings.set',{key:'paused',value:false,here:true},{id:'paused',done:'자동 배정을 다시 시작합니다.'}),{ico:'play',busy:busy('paused')}):
   button('일시 중지',()=>act('settings.set',{key:'paused',value:true,here:true},{id:'paused',done:'새 자동 배정만 멈췄습니다. 진행 중인 작업은 계속됩니다.'}),{ico:'pause',busy:busy('paused')})
@@ -178,9 +222,10 @@ const parts={
       o.active.length?rows(o.active):h('p.empty',{},'진행 중인 작업이 없습니다.')],{extra:auto&&pauseButton(),more:o.counts.active>o.active.length&&toList({status:['active']})})
   },
   next(o){
-    const auto=uses().automatic
-    return section('next','다음 작업',o.counts.waiting||0,o.next.length?rows(o.next):h('p.empty',{},'대기 중인 작업이 없습니다.'),{more:o.next.length>0&&(auto?()=>go({view:'queue'}):toList({status:['waiting'],type:'task'}))})
+    const auto=uses().automatic,count=(o.counts.waiting||0)-(o.shown?.total||0)
+    return section('next','다음 작업',count,[auto&&o.next.length>0&&h('p.note',{},'시작 전 '+count+'건, 자동 배정 대상 '+o.assignable+'건'),o.next.length?rows(o.next):h('p.empty',{},'시작 전인 작업이 없습니다.')],{more:o.next.length>0&&(auto?()=>go({view:'queue'}):toList({status:['waiting'],type:'task',...(o.shown?{mode:Object.keys(modeNames).filter(m=>m!=='board')}:{})}))})
   },
+  shown(o){return o.shown?.items.length?section('shown','표시 전용',o.shown.total,rows(o.shown.items),{more:toList({status:['waiting'],type:'task',mode:['board']})}):null},
   held(o){return o.held.length?section('held','보류',o.held.length,rows(o.held),{more:toList({status:['held']})}):null},
   groups(o){
     const max=o.groupLimit.max
@@ -194,7 +239,7 @@ pages.home={
   load:(r,p)=>loadBoard(p),
   touches:loud,
   draw(){
-    const o=P.over,empty=!o.next.length&&!o.active.length&&!o.done.length&&!o.held.length&&!o.groups.length&&!o.attention.held.length
+    const o=P.over,empty=!o.next.length&&!o.shown?.items.length&&!o.active.length&&!o.done.length&&!o.held.length&&!o.groups.length&&!o.attention.held.length
     return [quickAdd(),empty&&h('div.box.hello',{},h('strong',{},'제목만 적으면 시작할 수 있습니다'),small('역할, 자동 배정과 승인은 필요할 때 설정에서 켭니다.'),h('div.actions',{},button('쓰는 방식 고르기',()=>go({view:'settings',area:'preset'})))),
       h('div.board',{},(o.sections||[]).map(k=>(!empty||k==='attention')&&parts[k]?.(o)))]
   }
@@ -210,7 +255,7 @@ const refine=(f,k,v)=>{const {[k]:_,...rest}=f;return v===undefined||v===''||v==
 function useFilter(f){P.ui.list={...P.ui.list,filter:f,at:0};P.chosen?.clear();keep();load(true);draw()}
 const saveViews=(value,done)=>act('settings.set',{key:'views',value,here:true},{id:'views',at:'views',done})
 function filterForm(f){
-  const set=(k,v)=>useFilter(refine(f,k,v)),many=(k,list)=>h('div.checks',{},list.map(([v,t])=>check(t,(f[k]||[]).includes(v),on=>set(k,on?[...(f[k]||[]),v]:f[k].filter(x=>x!==v)))))
+  const set=(k,v)=>useFilter(refine(f,k,v)),many=(k,list)=>{const now=[f[k]??[]].flat();return h('div.checks',{},list.map(([v,t])=>check(t,now.includes(v),on=>set(k,on?[...now,v]:now.filter(x=>x!==v)))))}
   const words=(k,label)=>{const key='filter:'+k,save=()=>{const v=written(key,f[k]||'').trim();forget(key);set(k,v)};return h('input',{type:'text',key,'aria-label':label,value:written(key,f[k]||''),oninput:e=>write(key,e.currentTarget.value,f[k]||''),onchange:save,onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing)save()}})}
   const kinds=[...new Set([...(setting('kinds')||[]),...(setting('categories')||[])])],span=!f.from?'':/^\d+d$/.test(f.from)&&!f.to?f.from:'own'
   return h('div.box.filters',{},
@@ -221,7 +266,7 @@ function filterForm(f){
     roles().length>0&&line('역할',many('role',roles().map(r=>[r,r]))),
     kinds.length>0&&line('종류',pick('종류',[['','모두'],...kinds.map(k=>[k,k])],f.category?.[0],v=>set('category',v?[v]:''))),
     line('우선순위',pick('우선순위',[['','모두'],...[2,1,0,-1,-2].map(v=>[v,priorityNames[v]])],f.priority?.[0],v=>set('priority',v===''?'':[+v]))),
-    line('실행 방식',pick('실행 방식',[['','모두'],...Object.entries(modeNames)],f.mode,v=>set('mode',v))),
+    line('실행 방식',many('mode',Object.entries(modeNames))),
     line('담당',words('owner','담당 세션, 모델이나 실행 주체')),
     line('태그',h('input',{type:'text',list:'tags','aria-label':'태그',value:f.tag||'',onchange:e=>set('tag',e.currentTarget.value.trim())}),h('datalist',{id:'tags'},(P.data?.tags||[]).map(t=>h('option',{value:t.name})))),
     line('기간',h('div.pair',{},pick('기간 기준',{updated:'바뀐 때',created:'등록한 때',finished:'끝난 때'},f.by||'updated',v=>set('by',v==='updated'?'':v)),

@@ -7,7 +7,7 @@ import {operations as setup} from './setup.mjs'
 
 // The local API. Import this file from any Node program, or run board.mjs, to use a board
 // without Orca. Results are plain JSON. A refusal is a BoardError with a code.
-export const VERSION='4.0'
+export const VERSION='4.1'
 export const operations={...basic,...data,...automation,...setup}
 export {openBoard,actorOf,person,Board,BoardError}
 export async function call(board,name,input={},actor=person()){
