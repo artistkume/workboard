@@ -5,7 +5,7 @@ import {execFileSync,spawn} from 'node:child_process'
 import {pathToFileURL} from 'node:url'
 import {actorOf,openBoard} from '../core/board.mjs'
 import {BoardError} from '../core/error.mjs'
-import {find,lateResult} from '../core/items.mjs'
+import {find,lateResult,request} from '../core/items.mjs'
 import {show} from '../core/query.mjs'
 import {jobDone} from '../core/plans.mjs'
 import {runOf} from '../core/runs.mjs'
@@ -111,7 +111,7 @@ export async function work(order,log){
       if(r.ended_at)return
       b.db.update('runs',r.id,{status:'ended',ended_at:b.now,outcome:'returned',slot:null})
       b.event('run.ended',r.item_id,'',{outcome:'returned'},undefined,r.id)
-      if(r.origin==='now')b.db.update('items',r.item_id,{request:'next',requested_at:b.now})
+      if(r.origin==='now')request(b,r.item_id,'next')
     }))
   }finally{board.close()}
 }

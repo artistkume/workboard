@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {BoardError,refuse} from './error.mjs'
 import {linkKinds,modes,statuses,statusNames} from './schema.mjs'
 import {requirement,roleKey} from './settings.mjs'
-import {blockers,closed,conditions,dropped,groupMoved,modeOf,needed,once,openTasks} from './rules.mjs'
+import {blockers,closed,conditions,dropped,elsewhere,groupMoved,modeOf,needed,once,openTasks,unassigned} from './rules.mjs'
 import {addTags,attach} from './files.mjs'
 import {byHand,holds,mine,ownerOf} from './runs.mjs'
 import {addRecord} from './records.mjs'
@@ -123,6 +123,7 @@ export function edit(b,{item,set,base,tags}){
   if(Object.keys(change).length){
     if(change.ack===1&&r.acked_at)change.acked_at=null
     b.db.update('items',r.id,{...change,updated_at:b.now,version:r.version+1})
+    if('mode' in change)leaveRequests(b,r.id)
     if(change.group_id&&waitsFor(b,r.id,needsOf(b,r.id)))refuse('circle','옮기면 서로를 기다리게 되는 과제입니다.',{item:r.number})
     b.event('edited',r.id,Object.keys(after).join(', '),{before,after,...(own&&['title','body','criteria'].some(k=>k in after)?{scope:true}:{})})
     if('group_id' in change)for(const g of [r.group_id,change.group_id])if(g)groupMoved(b,g)
@@ -140,7 +141,7 @@ export function editMany(b,{items,set,action,reason}){
         const saved=set&&edit(b,{item,set})
         return action==='hold'?hold(b,{item,reason:reason||'일괄 보류'}):action==='resume'?resume(b,{item}):saved
       })
-      result.push({item,status:'saved',now:now.status})
+      result.push({item,status:'saved',now:now.status,...(now.blockers?{blockers:now.blockers}:{})})
     }catch(err){
       if(!(err instanceof BoardError)||err.code==='busy')throw err
       result.push({item,status:'refused',code:err.code,message:err.message})
@@ -218,6 +219,12 @@ export function hold(b,{item,reason,until,resume_at,needs=[],progress}){
   release(b,own)
   return {status:'held',number:r.number,resume:on}
 }
+// What still stops a worker of the board once the person has let the task go on: what the task waits
+// for as one that is ready, and how it is set.
+function stopsWorker(b,r,own){
+  const none=unassigned(b,r,{own})
+  return [...blockers(b,{...r,resume_on:'ready',resume_at:null}),...(none?[none]:[])]
+}
 export function resume(b,{item}){
   const r=find(b,item),{own,late}=standing(b,r)
   if(late)refuse('not_owner','현재 담당이 아닙니다.')
@@ -228,15 +235,16 @@ export function resume(b,{item}){
   }
   // The person or the chat that holds it goes straight on. A chat the board opened is woken by
   // the module that opened it, as soon as a place is free.
+  if(own&&!own.session&&!byHand(own)&&elsewhere(b,r))refuse('other_mode','다른 프로그램이 실행하는 작업이라 새 담당을 열지 않습니다. 실행 방식을 바꾸거나 담당을 해제하세요.',{field:'mode'})
   if(own)needed(b,r,'start')
   const woken=own&&!holds(own,b.actor)&&!byHand(own)
   if(woken){
     b.db.update('items',r.id,{resume_on:'ready',resume_at:null,updated_at:b.now})
     b.event('resume.asked',r.id,'')
   }
-  const stop=own?blockers(b,woken?find(b,r.id):r).filter(x=>x.kind!=='held'):[]
+  const stop=woken?stopsWorker(b,r,own):own?blockers(b,r).filter(x=>x.kind!=='held'):[]
   if(stop.length)return {status:'waiting',number:r.number,blockers:stop}
-  if(woken)return {status:'queued',number:r.number,message:'빈자리가 나면 기존 담당이 이어서 합니다.'}
+  if(woken)return {status:'queued',number:r.number,message:'재개를 요청했습니다. 실행할 수 있게 되면 담당이 이어서 합니다.'}
   move(b,r,own?'active':'waiting','재개')
   if(own){
     b.db.update('runs',own.id,{status:'running'})
@@ -306,24 +314,37 @@ export function acknowledge(b,{item}){
   if(!r.acked_at){b.db.update('items',r.id,{acked_at:b.now});b.event('acked',r.id,'')}
   return {status:'saved',number:r.number}
 }
+// The one place that writes a request to run. A task left to others takes none.
+export function request(b,id,kind,at=b.now){
+  if(!elsewhere(b,find(b,id)))b.db.update('items',id,{request:kind,requested_at:at})
+}
+function unask(b,r){
+  b.db.update('items',r.id,{request:null,requested_at:null})
+  b.event('run.unasked',r.id,'')
+}
+// After the way of running changed for one task or for the project: what was asked for ends where
+// the task is now left to others.
+export function leaveRequests(b,id){
+  for(const r of id?[find(b,id)]:b.db.all('SELECT * FROM items WHERE request IS NOT NULL'))if(r.request&&elsewhere(b,r))unask(b,r)
+}
 // Asks for this one task to start, without touching its priority or anybody else's work.
 export function runNow(b,{item,full,cancel:stop}){
   const r=find(b,item,'task')
   if(stop){
-    b.db.update('items',r.id,{request:null,requested_at:null})
-    b.event('run.unasked',r.id,'')
+    unask(b,r)
     return {status:'canceled',number:r.number}
   }
   if(b.actor.kind!=='user')refuse('not_allowed','지금 실행은 사용자가 요청합니다.')
   if(!['waiting','held'].includes(r.status))refuse('wrong_status','시작 전이거나 보류한 작업만 실행할 수 있습니다.',{status:r.status})
-  if(['external','board'].includes(modeOf(b,r)))refuse('other_mode','다른 프로그램이 실행하는 작업입니다. 실행 방식을 먼저 바꾸세요.',{field:'mode'})
+  if(elsewhere(b,r))refuse('other_mode','다른 프로그램이 실행하는 작업입니다. 실행 방식을 먼저 바꾸세요.',{field:'mode'})
   if(byHand(ownerOf(b,r.id)))refuse('owned','이미 맡은 담당이 있어 새로 실행할 수 없습니다. 맡은 담당이 이어서 하려면 재개하고, 이어갈 수 없으면 작업을 열어 담당을 해제한 뒤 다시 실행하세요.')
   if(!r.role)refuse('no_role','실행할 역할을 먼저 정하세요.',{field:'role'})
   if(full!==undefined&&!['next','extra'].includes(full))refuse('bad_value','full은 next 또는 extra입니다.')
   needed(b,r,'start')
-  const stops=blockers(b,r).filter(x=>x.kind!=='held')
+  const stops=blockers(b,{...r,resume_on:'ready',resume_at:null})
   if(stops.length)return {status:'blocked',number:r.number,blockers:stops}
-  b.db.update('items',r.id,{request:full||b.settings.get('whenFull'),requested_at:b.now,...(r.status==='held'?{resume_on:'ready',resume_at:null}:{})})
+  request(b,r.id,full||b.settings.get('whenFull'))
+  if(r.status==='held')b.db.update('items',r.id,{resume_on:'ready',resume_at:null})
   b.event('run.asked',r.id,'',{full:full||null})
   return {status:'requested',number:r.number}
 }

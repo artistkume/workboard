@@ -3,8 +3,8 @@ import os from 'node:os'
 import {execFile} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {actorOf} from '../core/board.mjs'
-import {find} from '../core/items.mjs'
-import {awaited,blockers,closed,needed,unassigned} from '../core/rules.mjs'
+import {find,request} from '../core/items.mjs'
+import {awaited,blockers,closed,elsewhere,needed,unassigned} from '../core/rules.mjs'
 import {modeOf} from '../core/query.mjs'
 import * as Runs from '../core/runs.mjs'
 import * as Plans from '../core/plans.mjs'
@@ -19,6 +19,8 @@ import {screenOpen} from './screen.mjs'
 export const HOST=os.hostname()
 const MIN=60000,me=actorOf('automation')
 const living=pid=>{try{process.kill(pid,0);return true}catch(err){return err.code==='EPERM'}}
+// Backups this process is making now. A round that names it and is not here was left without a result.
+const making=new Set()
 const backOff=n=>[1,5,15,60][Math.min(n,4)-1]*MIN
 // How many files of one folder are not committed. A folder that is no repository has none to protect,
 // and neither has any folder of a PC without Git.
@@ -82,7 +84,7 @@ export class Dispatcher{
     this.#named=new Set();this.#all=false
     try{await this.#look(all?null:named)}catch(err){this.#all=true;throw err}
     if(all)this.#looked=this.now()
-    for(const step of [()=>this.#commands(),()=>this.get('automatic')&&this.#schedules(),()=>this.#settle(),()=>this.#remind(),()=>this.#tell(),()=>this.#fill(),()=>this.#tidy(named,all)]){
+    for(const step of [()=>this.#commands(),()=>this.get('automatic')&&this.#schedules(),()=>this.#backups(),()=>this.#settle(),()=>this.#remind(),()=>this.#tell(),()=>this.#fill(),()=>this.#tidy(named,all)]){
       if(this.stopped)return
       await step()
     }
@@ -101,13 +103,26 @@ export class Dispatcher{
     if(!this.board.read(me,b=>b.db.get('SELECT 1 x FROM schedules WHERE enabled=1 AND next_at<=? LIMIT 1',b.now)))return
     for(const job of this.tx(b=>Plans.due(b,{host:this.host})))if(job.job==='command'){
       const {reason,...s}=await this.script({board:this.board,schedule:job,executor:job.executor}).catch(err=>({reason:err.message}))
-      this.tx(b=>s.pid?Plans.commandStarted(b,{...job,detail:{...s,host:this.host}}):Plans.jobDone(b,{...job,ok:false,note:reason}))
-    }else if(job.job!=='task'){
-      let ok=false,note=''
-      try{const r=await this.jobs?.[job.job]?.(this.board);ok=!!r&&r.ok!==false;note=ok?r.status||'':'손상된 백업이 있습니다. 백업 화면에서 확인하세요.'}catch(err){note=err.message}
-      this.tx(b=>Plans.jobDone(b,{...job,ok,note}))
+      this.tx(b=>s.pid?Plans.roundStarted(b,{...job,detail:{...s,host:this.host}}):Plans.jobDone(b,{...job,ok:false,note:reason}))
     }
     this.#commands()
+  }
+  // Backups and checks that have begun and that nobody works on, whoever began them. What the person
+  // asks for runs without automatic assignment too. Each is taken first, so that it runs once.
+  async #backups(){
+    // After a day the number of the process may belong to another program.
+    const key=o=>[this.board.place.root,o.schedule,o.due_at].join('|'),held=(o,{pid,host}=o.detail)=>pid&&(host===this.host&&pid===process.pid?making.has(key(o)):this.now()-o.at<1440*MIN&&(host!==this.host||living(pid)))
+    const free=b=>Plans.openBackups(b,this.host).find(o=>!held(o))
+    while(!this.stopped&&this.board.read(me,free)){
+      const job=this.tx(b=>{const o=free(b);if(o)Plans.roundStarted(b,{...o,detail:{pid:process.pid,host:this.host}});return o})
+      if(!job)return
+      making.add(key(job))
+      try{
+        let ok=false,note=''
+        try{const r=await this.jobs?.[job.job]?.(this.board);ok=!!r&&r.ok!==false;note=ok?r.status||'':'손상된 백업이 있습니다. 백업 화면에서 확인하세요.'}catch(err){note=err.message}
+        this.tx(b=>Plans.jobDone(b,{...job,ok,note}))
+      }finally{making.delete(key(job))}
+    }
   }
   // Commands of schedules that still run. One that is gone would keep every later round from starting.
   #commands(){
@@ -161,7 +176,7 @@ export class Dispatcher{
     const stops=blockers(b,r)
     if(stops.length)return stop('blocked',stops.map(s=>s.text).join(', '))
     if(r.status==='active'||own&&(own.host!==this.host||!['auto','now'].includes(own.origin)))return stop('owned','담당이 있음')
-    const none=unassigned(b,r,{own:!!own}),x=this.get('executors')[r.role]
+    const none=unassigned(b,r,{own}),x=this.get('executors')[r.role]
     if(none)return stop(none.kind,none.text)
     if(r.needs_screen){
       const s=screenOpen(this.board.settings,this.now())
@@ -287,10 +302,10 @@ export class Dispatcher{
     if(own)r={...r,request:r.request||'next',requested_at:r.requested_at||this.now()}
     const claim=this.tx(b=>{
       const now=find(b,r.id)
-      if(this.#noRoom(b,r,fast)||now.version!==r.version||blockers(b,now).length)return
+      if(this.#noRoom(b,r,fast)||now.version!==r.version||blockers(b,now).length||unassigned(b,now,{own}))return
       if(own){
         Runs.endRun(b,{run:own.id,outcome:'lost',reason:'확인한 뒤 다시 실행'})
-        b.db.update('items',r.id,{request:r.request,requested_at:r.requested_at})
+        request(b,r.id,r.request,r.requested_at)
       }
       // One that takes over from a lost worker was not asked for by the person.
       const over=b.db.value("SELECT origin FROM runs WHERE item_id=? AND ended_at=? AND outcome IN ('lost','handed_over') AND origin='auto' LIMIT 1",r.id,r.requested_at)
@@ -344,7 +359,7 @@ export class Dispatcher{
     this.#failed.set(r.role,{n,until,at:this.now()});this.#wake(until)
     this.tx(b=>{
       Runs.endRun(b,{run,outcome:'failed',reason:'실행 요청 실패: '+(reason||'')})
-      if(r.request)b.db.update('items',r.id,{request:r.request,requested_at:r.requested_at})
+      if(r.request)request(b,r.id,r.request,r.requested_at)
       if(n>=2)b.ask({kind:'problem',title:r.role+' 담당을 실행하지 못했습니다.',body:reason||'',key:'launch:'+r.role})
     })
   }
@@ -421,7 +436,7 @@ export class Dispatcher{
       if(b.db.get('SELECT ended_at FROM runs WHERE id=?',run.id).ended_at)return
       Runs.endRun(b,{run:run.id,outcome,reason})
       // Taken over even while new assignments are paused: this task had already begun.
-      b.db.update('items',run.item_id,{request:'next',requested_at:b.now})
+      request(b,run.item_id,'next')
     })
   }
   #lost(run){
@@ -442,7 +457,8 @@ export class Dispatcher{
       const pool=poolOf(run.model),usage=await this.usage([pool],{force:true})
       const x=this.get('executors')[r.role]||{},policy=x.policy||this.get('policy')
       const next=afterLimit({policy,usage,pool,resetSoon:this.get('resetSoon'),now:this.now()})
-      if(next.do==='hand'){
+      // Nobody new is started for a task that was left to others meanwhile.
+      if(next.do==='hand'&&!this.board.read(me,b=>elsewhere(b,r))){
         const models=x.models?.length?x.models:this.get('models')
         const other=choose({policy,models,quotas:this.get('quotas'),usage:{...await this.usage(models.map(poolOf)),[pool]:usage[pool]},catalog:this.catalog,effort:r.effort,efforts:x.effort,now:this.now()})
         // With nobody to take it, the one who began goes on after the reset.

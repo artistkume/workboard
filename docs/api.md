@@ -38,7 +38,7 @@ board.close()
 | `status` | 뜻 |
 | --- | --- |
 | `already` | 이미 처리됨 |
-| `blocked`, `waiting` | 아직 시작할 수 없음. `blockers`에 이유가 있음 |
+| `blocked`, `waiting` | 아직 시작할 수 없음. `blockers`에 이유가 있음. `bulk`은 `result`의 작업마다 적음 |
 | `approval` | 완료 승인을 요청했음. 승인되면 완료로 바뀜 |
 | `late` | 더 이상 담당이 아님. 결과는 이력에만 남음 |
 | `conflict` | 같은 항목이 그사이 바뀜. `conflicts`에 처음, 지금, 내 값이 있음. 나머지 항목은 저장됨 |

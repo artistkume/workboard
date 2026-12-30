@@ -121,6 +121,7 @@ function setting(b,{key,value,here}){
   // The file of this PC is written last, so that a refused change leaves no trace in it.
   b.event('setting',undefined,key,row.scope==='personal'?{}:{before:before.value,after:value??null,here:!!here})
   b.settings.write(key,value,{here})
+  if(key==='mode')I.leaveRequests(b)
   return {status:'saved',key,...b.settings.look(key)}
 }
 function otherSettings(b,{from,keys=[]}){

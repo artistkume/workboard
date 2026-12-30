@@ -1,10 +1,10 @@
 import os from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {BoardError,refuse} from './error.mjs'
-import {add,clean,fields,find,moment,templateData} from './items.mjs'
+import {add,clean,fields,find,moment,request,templateData} from './items.mjs'
 import {withdraw} from './asking.mjs'
 import {byHand,ownerOf} from './runs.mjs'
-import {closed,dropped,modeOf,once} from './rules.mjs'
+import {closed,dropped,elsewhere,once} from './rules.mjs'
 
 // The default values a template or a schedule keeps, held to what a task accepts.
 function checkBody(b,data,more){
@@ -145,9 +145,10 @@ function beginTask(b,s,due,after){
       b.event('schedule.skipped',r.id,s.name,{schedule:s.id,due_at:due})
       return
     }
-    if(['external','board'].includes(modeOf(b,r)))refuse('other_mode','다른 프로그램이 실행하는 작업입니다.')
+    if(elsewhere(b,r))refuse('other_mode','다른 프로그램이 실행하는 작업입니다.')
     // Start approvals, prerequisites and answers still hold it when its time comes.
-    b.db.update('items',r.id,{request:'next',requested_at:b.now,...(r.status==='held'?{resume_on:'ready',resume_at:null}:{})})
+    request(b,r.id,'next')
+    if(r.status==='held')b.db.update('items',r.id,{resume_on:'ready',resume_at:null})
   }else{
     const {needs=[],...body}=JSON.parse(s.template)
     number=add(b,{...(templateData(b,body.template).mode?{}:{mode:'auto'}),...body,needs:[...needs,...(after?[after]:[])],extra:{...body.extra,schedule:s.id,due_at:due}}).number
@@ -204,21 +205,24 @@ export function jobDone(b,{schedule,due_at,ok,later=false,note=''}){
   // A board restored meanwhile does not know this round.
   if(!s||!b.db.run('UPDATE occurrences SET status=?,note=?,ended_at=? WHERE schedule_id=? AND due_at=?',status,String(note).slice(0,500),b.now,schedule,due_at).changes)return
   // The round tells what it was. Its schedule may have been given something else to do meanwhile.
-  const command=s.job==='command'||b.db.value('SELECT detail FROM occurrences WHERE schedule_id=? AND due_at=?',schedule,due_at)!=='{}',near=(way,order)=>b.db.value(`SELECT status FROM occurrences WHERE schedule_id=? AND due_at${way}? AND status IN ('done','failed') ORDER BY due_at ${order} LIMIT 1`,schedule,due_at)
+  const command=s.job==='command'||b.db.value("SELECT json_extract(detail,'$.timeout') FROM occurrences WHERE schedule_id=? AND due_at=?",schedule,due_at)!=null,near=(way,order)=>b.db.value(`SELECT status FROM occurrences WHERE schedule_id=? AND due_at${way}? AND status IN ('done','failed') ORDER BY due_at ${order} LIMIT 1`,schedule,due_at)
   const before=near('<','DESC'),newer=near('>','ASC')
   // The last one that ran stays, however many were passed over since.
   if(command)b.db.run("DELETE FROM occurrences WHERE schedule_id=?1 AND status IN ('done','failed','skipped') AND item_id IS NULL AND due_at<=(SELECT due_at FROM occurrences WHERE schedule_id=?1 ORDER BY due_at DESC LIMIT 1 OFFSET ?2) AND due_at IS NOT (SELECT max(due_at) FROM occurrences WHERE schedule_id=?1 AND status IN ('done','failed'))",schedule,KEEP)
   if(later)return
   // The history is kept for ever, so of a command only a change of the outcome goes there.
   if(!command||status!==before)b.event('schedule.result',undefined,s.name,{schedule,ok:!!ok})
-  if(newer)return
+  // Backups run one after another, so the one that just ended is the latest word, however old its time.
+  if(command&&newer)return
   const key='schedule:'+schedule
   if(ok)withdraw(b,{key})
   else b.ask({kind:'problem',title:command?'예약 "'+s.name+'"의 명령이 실패했습니다.':(s.job==='backup'?'백업':'백업 검증')+'에 실패했습니다.',body:note,key})
 }
-export function commandStarted(b,{schedule,due_at,detail}){
+export function roundStarted(b,{schedule,due_at,detail}){
   b.db.run("UPDATE occurrences SET detail=?,at=? WHERE schedule_id=? AND due_at=? AND status='started'",JSON.stringify(detail),b.now,schedule,due_at)
 }
+// Rounds of a backup or a check without a result. A command that was running when its schedule became one of these is not.
+export const openBackups=(b,host)=>b.db.all("SELECT o.schedule_id schedule,o.due_at,o.at,s.job,o.detail FROM schedules s JOIN occurrences o ON o.schedule_id=s.id WHERE s.job IN ('backup','verify') AND (s.host IS NULL OR s.host=?) AND o.status='started' AND o.item_id IS NULL AND json_extract(o.detail,'$.timeout') IS NULL ORDER BY o.due_at",host).map(o=>({...o,detail:JSON.parse(o.detail)}))
 export const openCommands=b=>b.db.all("SELECT o.schedule_id schedule,o.due_at,o.at,o.detail FROM schedules s JOIN occurrences o ON o.schedule_id=s.id WHERE s.job='command' AND o.status='started' AND o.item_id IS NULL").map(o=>({...o,detail:JSON.parse(o.detail)}))
 // It ended without a word. Whether it did its work is not known. A result may have come just now.
 export function commandLost(b,o){

@@ -68,6 +68,27 @@ const change=(x,field,v,base,extra={},p=P)=>act('edit',{item:x.number,set:{[fiel
   if(r?.status==='conflict'){clash(x.number,field,r.conflicts[field],v,p);draw()}
   return r
 })
+// Saves words that can be written on meanwhile. What then differs from what was sent is the next
+// change, begun from what is saved now. Tells whether it was saved.
+function saveWords(x,field,v,base,at='edit:'+x.number+':'+field){
+  const p=P,key='edit:'+x.number+':'+field
+  return change(x,field,v,base,{at}).then(r=>{
+    const saved=!!r&&r.status!=='conflict',now=p.drafts[key]
+    if(saved){
+      forget(clashOf(key),p)
+      if(now?.v===v)forget(key,p)
+      if(now){
+        // The page still shows the words from before until it is read again.
+        const kept=now.base=field==='title'?v.replace(/\s+/g,' ').trim():v.trim()
+        for(const shown of [x,p.data?.x])if(shown?.number===x.number)shown[field]=kept
+      }
+    }
+    // Words that were put back while they were being saved may be no change any more.
+    if(p.drafts[key])write(key,now.v,now.base,p)
+    if(saved&&!p.drafts[key]&&p.writing===key)p.writing=null
+    return saved
+  })
+}
 const priorityPick=x=>pick('우선순위',[[2,priorityNames[2]],[1,priorityNames[1]],[0,priorityNames[0]],[-1,priorityNames[-1]],[-2,priorityNames[-2]]],x.priority,v=>change(x,'priority',+v,x.priority))
 // A request to run that was refused for want of a role is told here, where the role is chosen.
 const roleMissing=x=>!x.role&&P.form?.item===x.number&&P.form.kind==='run'&&P.err['role:'+x.number]
@@ -79,22 +100,20 @@ function rolePick(x){
 }
 // inPlace is for a row, where the title is a field only while it is written.
 function titleField(x,inPlace){
-  const key='edit:'+x.number+':title',id=key
-  const end=(p,focus)=>{forget(key,p);if(p.writing===key)p.writing=null;if(focus)p.reach={focus:'retitle:'+x.number,near:part()}}
-  const leave=inPlace&&(()=>{end(P,true);draw()})
+  const key='edit:'+x.number+':title',shut=p=>{p.reach={focus:'retitle:'+x.number,near:part()}}
+  const leave=inPlace&&(()=>{forget([key,clashOf(key)]);if(P.writing===key)P.writing=null;shut(P);draw()})
   const save=()=>{
     const d=P.drafts[key],p=P
-    if(busy(id))return
+    if(busy(key))return
     if(!d)return leave&&leave()
-    change({number:x.number},'title',d.v,d.base,{at:key}).then(r=>{
-      if(!r||r.status==='conflict')return
-      const now=p.drafts[key]
-      // What was written while the title was being saved is the next change to it.
-      if(now&&now.v!==d.v){now.base=d.v.replace(/\s+/g,' ').trim();p.touched.add(key);keep(p)}
-      else end(p,inPlace&&p===P&&document.activeElement?.dataset.k==='f:'+key)
-    }).then(draw)
+    // While a clash is shown, its box is where the choice is made.
+    if(unsettled(key))return
+    saveWords(x,'title',d.v,d.base).then(saved=>{
+      if(saved&&!p.drafts[key]&&inPlace&&p===P&&document.activeElement?.dataset.k==='f:'+key)shut(p)
+      draw()
+    })
   }
-  return h('div.titlefield',{},input(key,'제목',{start:x.title,maxlength:200,onenter:save,onescape:leave,...(inPlace?{onfocus:()=>{P.writing=key}}:{})}),P.drafts[key]&&button('저장',save,{kind:'primary',busy:busy(id)}),leave&&tool('제목 수정 취소','x',leave),problem(key))
+  return h('div.titlefield',{},input(key,'제목',{start:x.title,maxlength:200,onenter:save,onescape:leave,...(inPlace?{onfocus:()=>{P.writing=key}}:{})}),P.drafts[key]&&button('저장',save,{kind:'primary',busy:unsettled(key)}),leave&&tool('제목 수정 취소','x',leave),problem(key))
 }
 
 // A saved value in the words of the screen.
@@ -104,19 +123,21 @@ function fieldText(field,v){
   if(v===''||v===null||v===undefined)return field==='mode'?'따로 정하지 않음':'없음'
   return field==='priority'?priorityNames[v]:field==='due_at'?when(v):field==='mode'?modeNames[v]||String(v):field==='status'?statusNames[v]:field==='group'?'#'+v:field==='completion'?completionNames[v]:typeof v==='object'?JSON.stringify(v):String(v)
 }
-// Two people changed the same words. Both stay readable until one is chosen.
+// Two people changed the same words. Both stay readable until one is chosen. What is still being
+// written is the draft itself. mine is for the fields that have none.
 function clash(item,field,c,mine,p){write('clash:'+item+':'+field,{current:c.current??'',mine},null,p)}
 function clashView(x,field){
-  const key='clash:'+x.number+':'+field,c=P.drafts[key]?.v,own='edit:'+x.number+':'+field,p=P,settled=()=>{if(p.writing===own)p.writing=null}
+  const key='clash:'+x.number+':'+field,c=P.drafts[key]?.v,own='edit:'+x.number+':'+field,p=P
   if(!c)return null
+  const mine=P.drafts[own]?P.drafts[own].v:c.mine
   const word=v=>fieldText(field,v)
   const compare=(a,b)=>{const other=new Set(word(b).split('\n'));return h('div.sideText',{},word(a).split('\n').map(t=>h(other.has(t)?'div':'div.differs',{},t||' ')))}
-  const settle=v=>act('edit',{item:x.number,set:{[field]:v},base:{[field]:c.current===''&&!['title','body','criteria'].includes(field)?null:c.current}},{id:own,clear:[key,own],done:'저장했습니다.'}).then(r=>{if(r?.status==='conflict')clash(x.number,field,r.conflicts[field],v,p);else if(r)settled();draw()})
+  const settle=()=>saveWords(x,field,mine,c.current===''&&!['title','body','criteria'].includes(field)?null:c.current,null).then(saved=>{if(saved)say('저장했습니다.',{p});draw()})
   return h('div.clash',{key,role:'alert'},h('strong',{},josa(fieldNames[field],'이','가')+' 그사이 바뀌었습니다'),small('아직 덮어쓰지 않았습니다. 남길 내용을 고르세요.'),
-    h('div.sides',{},h('div',{},h('b',{},'지금 저장된 내용'),compare(c.current,c.mine)),h('div',{},h('b',{},'내가 쓴 내용'),compare(c.mine,c.current))),
-    h('div.actions',{},button('저장된 내용 사용',()=>{forget([key,own]);settled();draw()}),
-      ['body','criteria','title'].includes(field)&&button('직접 합치기',()=>{forget(key);P.drafts[own]={v:c.mine,base:c.current,at:Date.now()};P.touched.add(own);keep();draw()}),
-      button('내 내용으로 저장',()=>settle(c.mine),{kind:'primary',busy:busy(own)})))
+    h('div.sides',{},h('div',{},h('b',{},'지금 저장된 내용'),compare(c.current,mine)),h('div',{},h('b',{},'내가 쓴 내용'),compare(mine,c.current))),
+    h('div.actions',{},button('저장된 내용 사용',()=>{forget([key,own]);if(p.writing===own)p.writing=null;draw()}),
+      ['body','criteria','title'].includes(field)&&button('직접 합치기',()=>{forget(key);P.drafts[own]={v:mine,base:c.current,at:Date.now()};P.touched.add(own);keep();draw()}),
+      button('내 내용으로 저장',settle,{kind:'primary',busy:busy(own)})))
 }
 
 // Whether this PC may start the card for the person.
@@ -318,13 +339,13 @@ function bulkBar(items){
   const names=chosen.map(n=>items.find(x=>x.number===n)).filter(Boolean)
   const run=()=>act('bulk',{items:chosen,...(b.kind==='hold'?{action:'hold',reason:written('bulk:reason')}:b.kind==='resume'?{action:'resume'}:{set:{[b.kind]:b.value==='-'?null:b.kind==='role'?b.value:+b.value}})},{id:'bulk',at:'bulk',clear:['bulk:reason']}).then(r=>{
     if(!r)return
-    const no=r.result.filter(x=>x.status!=='saved')
-    P.chosen=new Set(no.map(x=>x.item));P.bulk={refused:no};say(r.saved+'개에 적용했습니다.'+(no.length?' '+no.length+'개는 바꾸지 못했습니다.':''),{kind:no.length?'warn':'info'})
+    const no=r.result.filter(x=>x.status!=='saved'),wait=r.result.filter(x=>x.blockers)
+    P.chosen=new Set(no.map(x=>x.item));P.bulk={left:[...wait.map(x=>({item:x.item,message:x.blockers.map(waitText).join(', ')})),...no]};say(r.saved-wait.length+'개에 적용했습니다.'+(wait.length?' '+wait.length+'개는 아직 기다리는 것이 있습니다.':'')+(no.length?' '+no.length+'개는 바꾸지 못했습니다.':''),{kind:no.length||wait.length?'warn':'info'})
   })
   return h('div.bulk',{role:'region','aria-label':'일괄 변경'},h('div.toolbar',{},h('strong',{},chosen.length+'개 선택'),
       button(items.length&&items.every(x=>P.chosen?.has(x.number))?'모두 해제':'이 쪽 모두',()=>{const all=items.every(x=>P.chosen.has(x.number));for(const x of items)all?P.chosen.delete(x.number):P.chosen.add(x.number);draw()}),
-      pick('바꿀 것',[['','바꿀 것'],...Object.entries(bulkKinds).filter(([k])=>k!=='role'||roles().length)],b.kind,v=>set({kind:v,value:'',check:false,refused:null})),value?.()),
-    b.refused?.length>0&&h('ul.refused',{},b.refused.map(x=>h('li',{},'#'+x.item+' '+x.message))),problem('bulk'),
+      pick('바꿀 것',[['','바꿀 것'],...Object.entries(bulkKinds).filter(([k])=>k!=='role'||roles().length)],b.kind,v=>set({kind:v,value:'',check:false,left:null})),value?.()),
+    b.left?.length>0&&h('ul.refused',{},b.left.map(x=>h('li',{},'#'+x.item+' '+x.message))),problem('bulk'),
     b.check?h('div.confirm',{},h('p',{},'다음 '+chosen.length+'개의 '+(['hold','resume'].includes(b.kind)?'작업을 '+bulkKinds[b.kind]+'합니다.':josa(bulkKinds[b.kind],'을','를')+' 바꿉니다: '+word)),h('ul',{},names.slice(0,8).map(x=>h('li',{},'#'+x.number+' '+x.title)),chosen.length>Math.min(8,names.length)&&h('li',{},'외 '+(chosen.length-Math.min(8,names.length))+'개')),
         h('div.actions',{},button('그만두기',()=>set({check:false})),button('적용',run,{kind:'primary',key:'bulk:run',busy:busy('bulk')}))):
       h('div.actions',{},button('대상 확인',()=>set({check:true}),{kind:'primary',busy:!chosen.length||!complete})))

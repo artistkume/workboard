@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "rkard-workboard",
   "name": "Rkard-workboard",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "작업과 과제, 질문과 승인, 자동화의 진행을 프로젝트가 소유한 기록으로 관리합니다.",
   "engines": {
     "orca": ">=1.4.321"

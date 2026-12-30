@@ -5,7 +5,7 @@ import {BoardError,actorOf,call,openBoard,person} from '../api.mjs'
 import {changeJson,home,readJson,samePath} from '../core/place.mjs'
 import {pathOf} from '../core/files.mjs'
 import {Dispatcher} from '../automation/dispatch.mjs'
-import {lastRound} from '../core/plans.mjs'
+import {lastRound,openBackups} from '../core/plans.mjs'
 import {startScript} from '../automation/script.mjs'
 import * as orcaTools from '../automation/ai/orca.mjs'
 import {usageReader} from '../automation/ai/usage.mjs'
@@ -94,7 +94,7 @@ class Project{
   // Whether anything here goes on without the panel.
   busy(){
     const db=this.db()
-    return !!db&&(this.using>0||this.board.settings.get('automatic')||!!db.get("SELECT 1 x FROM items WHERE request IS NOT NULL AND status IN ('waiting','held') LIMIT 1")||!!db.get("SELECT 1 x FROM runs WHERE ended_at IS NULL AND host=? LIMIT 1",this.dispatcher.host))
+    return !!db&&(this.using>0||this.board.settings.get('automatic')||!!db.get("SELECT 1 x FROM items WHERE request IS NOT NULL AND status IN ('waiting','held') LIMIT 1")||!!db.get("SELECT 1 x FROM runs WHERE ended_at IS NULL AND host=? LIMIT 1",this.dispatcher.host)||this.board.read(auto,b=>openBackups(b,this.dispatcher.host)).length>0)
   }
   // What is still going on may have a session to write down, so the board closes after it.
   close(){

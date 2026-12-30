@@ -2,7 +2,7 @@ import path from 'node:path'
 import {home} from '../core/place.mjs'
 import {find} from '../core/items.mjs'
 
-const command=root=>`node "${path.join(home(),'board.mjs')}"`+(root?` --root "${root}"`:'')
+const command=root=>`node "${path.join(home(),'board.mjs')}" <기능> --root "${root}"`
 const line=t=>t.replace(/\s+/g,' ').trim().slice(0,300)
 // What a worker needs for this task and nothing else. Older history, the usage of commands and
 // what to do in cases that did not happen are looked up when they are needed.
@@ -21,7 +21,7 @@ export function brief(b,id){
     files.length&&'\n자료\n'+files.map(x=>'- '+(x.title?x.title+': ':'')+x.location).join('\n'),
     docs.length&&'\n먼저 읽을 프로젝트 문서: '+docs.join(', '),
     past&&`\n앞선 기록이 있습니다. 이어서 하기 전에 show ${r.number}로 확인하고 이미 처리한 일을 다시 실행하지 마세요.`,
-    `\n작업판: ${command(b.place.root)} <기능>. 이 작업은 이미 이 세션에 배정됐습니다.
+    `\n작업판: ${command(b.place.root)}. 이 작업은 이미 이 세션에 배정됐습니다.
 - 끝나면 complete ${r.number} --summary "결과와 근거". 산출물은 --files로 연결합니다.
 - 중요한 발견과 결정은 record, 기다릴 일은 hold, 스스로 풀 수 없으면 escalate를 씁니다. 사용법은 <기능> --help에 있습니다.`
   ].filter(Boolean).join('\n')

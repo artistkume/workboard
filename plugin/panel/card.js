@@ -23,7 +23,7 @@ pages.card={
       group&&progress(x.progress),
       group&&x.progress.finishable&&x.status!=='done'&&h('p.note',{},'소속 작업이 모두 끝났습니다. 결과를 확인하고 과제를 완료하세요.'),
       (x.waits.length>0||x.hold_reason||x.request)&&h('div.why'+(s.need?'.need':''),{},h('strong',{},s.need?'확인이 필요합니다':x.request?'실행을 기다립니다':'기다리는 중'),
-        x.hold_reason&&h('p',{},x.hold_reason),x.request&&h('p',{},'빈자리가 나면 시작합니다.'),
+        x.hold_reason&&h('p',{},x.hold_reason),x.request&&h('p',{},'실행할 수 있게 되면 시작합니다.'),
         x.waits.length>0&&h('ul',{},x.waits.filter(w=>w.text!==x.hold_reason).map(w=>h('li',{},waitLink(w))))),
       actions({...x,acked_at:x.acked_at}),
       run&&holder(x,run),
@@ -54,22 +54,14 @@ const runRow=(x,q)=>h('div.record',{},h('div.meta',{},h('b',{},model(q)),q.role&
 
 // Long words are read first and written on request. The draft stays until it is saved or let go.
 function longField(x,field,end){
-  const key='edit:'+x.number+':'+field,editing=!!P.drafts[key]||P.writing===key,label=fieldNames[field],id='edit:'+x.number+':'+field
-  if(P.drafts['clash:'+x.number+':'+field])return clashView(x,field)
+  const key='edit:'+x.number+':'+field,editing=!!P.drafts[key]||P.writing===key,label=fieldNames[field]
+  if(P.drafts[clashOf(key)])return clashView(x,field)
   if(!editing)return h('div.words',{key:'words:'+field},h('div.parthead',{},h('h3',{},label),h('span.push'),!end&&tool(label+' 수정','edit',()=>{P.writing=key;P.reach={focus:'f:'+key};draw()})),x[field]?prose(x[field]):small(end?'적지 않았습니다.':'아직 적지 않았습니다.'))
   const d=P.drafts[key],shut=()=>{forget(key);P.writing=null;draw()}
-  const save=()=>{
-    const p=P,v=written(key,x[field])
-    act('edit',{item:x.number,set:{[field]:v},base:{[field]:d?d.base:x[field]}},{id,at:key}).then(r=>{
-      if(!r)return
-      if(r.status==='conflict')clash(x.number,field,r.conflicts[field],v,p)
-      else{forget(key,p);if(p.writing===key)p.writing=null;say('저장했습니다.',{p})}
-      draw()
-    })
-  }
+  const save=()=>{const p=P;if(!busy(key))saveWords(x,field,written(key,x[field]),d?d.base:x[field]).then(saved=>{if(saved)say('저장했습니다.',{p});draw()})}
   return h('div.words',{key:'words:'+field},h('h3',{},label),input(key,label,{start:x[field],area:true,rows:6,onenter:save}),
     d&&d.base!==x[field]&&h('p.notewarn',{},icon('alert'),'쓰는 동안 저장된 내용이 바뀌었습니다. 저장할 때 비교해서 고릅니다.'),problem(key),
-    h('div.actions',{},small(d?'아직 저장하지 않았습니다. 쓰던 내용은 보관됩니다.':'Ctrl+Enter로 저장'),h('span.push'),d?sure('drop:'+key,'버리기','쓰던 내용을 버릴까요?',shut):button('닫기',shut),button('저장',save,{kind:'primary',busy:busy(id)||!d})))
+    h('div.actions',{},small(d?'아직 저장하지 않았습니다. 쓰던 내용은 보관됩니다.':'Ctrl+Enter로 저장'),h('span.push'),d?sure('drop:'+key,'버리기','쓰던 내용을 버릴까요?',shut):button('닫기',shut),button('저장',save,{kind:'primary',busy:busy(key)||!d})))
 }
 
 const day0=v=>v?localTime(v):''

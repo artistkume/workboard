@@ -11,6 +11,8 @@ export const once=list=>list.filter((x,i)=>list.findIndex(y=>same(x,y))===i)
 // What one set of conditions asks for and another does not. Only the person may make it so.
 export const dropped=(before,after)=>before.filter(x=>!after.some(y=>same(x,y)))
 export const modeOf=(b,r)=>r.mode||(r.group_id&&b.db.value('SELECT mode FROM items WHERE id=?',r.group_id))||b.settings.get('mode')
+// Left to another program, or only shown. The board starts nobody for it, whoever asked before.
+export const elsewhere=(b,r)=>['external','board'].includes(modeOf(b,r))
 // The conditions that really hold. A card that only shows another program's work has none.
 export const conditions=(b,r)=>modeOf(b,r)==='board'?[]:requirements(b,r)
 export const openTasks=(b,id)=>b.db.all("SELECT number FROM items WHERE group_id=? AND status NOT IN ('done','canceled') ORDER BY number",id).map(x=>x.number)
@@ -54,10 +56,11 @@ export function blockers(b,r){
   return list
 }
 // Why nobody is given this task by itself, from how it is set. Not a reason to hold it: a person may
-// still take it. One that was asked for, or that a worker of the board holds, needs no automatic mode.
+// still take it. One that was asked for, or that was already given out, needs no automatic mode. A task
+// left to others is not begun either way, but a chat of the board that waits in it still goes on.
 const byOthers={manual:'직접 실행하는 작업',external:'외부 자동화가 실행하는 작업',board:'현황 표시만 하는 작업'}
-export function unassigned(b,r,{own=false,executors=b.settings.get('executors')}={}){
-  const mode=own||r.request?'auto':modeOf(b,r)
+export function unassigned(b,r,{own,executors=b.settings.get('executors')}={}){
+  const mode=own?.session||(own||r.request)&&!elsewhere(b,r)?'auto':modeOf(b,r)
   if(mode!=='auto')return {kind:'mode',text:byOthers[mode]}
   if(!r.role)return {kind:'role',text:'맡을 역할을 정해야 함'}
   if(!executors[r.role])return {kind:'executor',text:r.role+' 역할의 실행 방법을 정해야 함'}

@@ -44,7 +44,7 @@ function reasonsOf(b){
   return x=>{
     if(!['waiting','held'].includes(x.status))return {}
     const r=b.db.get('SELECT * FROM items WHERE id=?',x.id),waits=blockers(b,r)
-    const told=x.type==='task'&&(x.request||automatic)&&(!x.run||['auto','now'].includes(x.origin)),none=told&&unassigned(b,r,{own:!!x.run,executors})
+    const told=x.type==='task'&&(x.request||automatic)&&(!x.run||['auto','now'].includes(x.origin)),none=told&&unassigned(b,r,{own:x.run&&{session:x.session},executors})
     return {...(waits.length?{waits}:{}),...(none&&!(x.status==='held'&&none.kind==='mode')?{unassigned:none}:{})}
   }
 }
@@ -145,7 +145,7 @@ export function overview(b){
 // A round of a command that was passed over does not hide how the last one that ran went.
 export const schedules=(b,{limit=100}={})=>b.db.all(`SELECT s.id,s.name,s.job,s.template,s.rule,s.missed,s.enabled,s.host,s.next_at,i.number item,
     (SELECT count(*) FROM occurrences o WHERE o.schedule_id=s.id AND o.status='ask') asks FROM schedules s LEFT JOIN items i ON i.id=s.item_id ORDER BY s.enabled DESC,s.next_at IS NULL,s.next_at LIMIT ?`,page(limit))
-  .map(s=>({...s,enabled:!!s.enabled,template:JSON.parse(s.template),rule:JSON.parse(s.rule),last:b.db.get('SELECT o.due_at,o.status,o.note,o.at,o.ended_at,i.number item FROM occurrences o LEFT JOIN items i ON i.id=o.item_id WHERE o.schedule_id=? ORDER BY '+(s.job==='command'?"o.status='skipped',":'')+'o.due_at DESC LIMIT 1',s.id)||null,
+  .map(s=>({...s,enabled:!!s.enabled,template:JSON.parse(s.template),rule:JSON.parse(s.rule),last:b.db.get('SELECT o.due_at,o.status,o.note,o.at,o.ended_at,i.number item FROM occurrences o LEFT JOIN items i ON i.id=o.item_id WHERE o.schedule_id=? ORDER BY '+(s.job==='task'?'':"o.status IN ('ask','skipped'),o.at DESC,")+'o.due_at DESC LIMIT 1',s.id)||null,
     ...(s.asks?{asked:b.db.all("SELECT due_at FROM occurrences WHERE schedule_id=? AND status='ask' ORDER BY due_at LIMIT 50",s.id).map(o=>o.due_at)}:{})}))
 
 // Times come from the recorded changes only. What was not recorded is not guessed.

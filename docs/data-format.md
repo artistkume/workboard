@@ -341,7 +341,7 @@ DB 자체의 정보. 한 줄에 값 하나다.
 | `at` | 시작하거나 건너뛴 시각. 형식 버전 1에서 끝난 백업은 끝난 시각 |
 | `note` | 설명 |
 | `ended_at` | 백업, 백업 검사나 명령이 끝난 시각. 작업의 끝은 `items`에 있다 |
-| `detail` | JSON. 명령을 실행한 프로세스 `pid`, PC `host`, 제한 시간 `timeout`(분), 출력 파일 `log` |
+| `detail` | JSON. 백업, 백업 검사나 명령을 실행한 프로세스 `pid`, PC `host`. 명령은 제한 시간 `timeout`(분), 출력 파일 `log` |
 
 ## `attachments/` 폴더
 

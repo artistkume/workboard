@@ -52,16 +52,20 @@ function flush(p=P){
   })
 }
 const written=(key,start='')=>P.drafts[key]?P.drafts[key].v:start
+// A field of a card that is being saved, or whose clash is not settled. What is saved is about to
+// change, so words equal to it are still words to keep.
+const clashOf=key=>key.replace(/^edit:/,'clash:')
+const unsettled=(key,p=P)=>key.startsWith('edit:')&&(p.acting.has(key)||!!p.drafts[clashOf(key)])
 // base is what was saved when the writing began. It decides later whether somebody else changed it.
 function write(key,v,start='',p=P){
   const d=p.drafts[key]
-  if(JSON.stringify(v)===JSON.stringify(d?d.base:start))delete p.drafts[key]
+  if(!unsettled(key,p)&&JSON.stringify(v)===JSON.stringify(d?d.base:start))delete p.drafts[key]
   else p.drafts[key]={v,base:d?d.base:start,at:Date.now()}
   p.touched.add(key);keep(p)
 }
 function forget(keys,p=P){for(const k of [].concat(keys)){delete p.drafts[k];delete p.err[k];p.touched.add(k)}keep(p)}
 const input=(key,label,{start='',area,onenter,onescape,...rest}={})=>h(area?'textarea':'input',{key:'f:'+key,'aria-label':label,value:written(key,start),...(area?{}:{type:'text'}),
-  oninput:e=>{const had=!!P.drafts[key];write(key,e.currentTarget.value,start);if(had!==!!P.drafts[key])draw()},
+  oninput:e=>{const had=!!P.drafts[key];write(key,e.currentTarget.value,start);if(had!==!!P.drafts[key]||unsettled(key))draw()},
   // Enter that ends a Korean syllable is not an answer.
   onkeydown:e=>{
     if(e.isComposing||e.keyCode===229)return
